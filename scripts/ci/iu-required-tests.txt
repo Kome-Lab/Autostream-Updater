@@ -1,0 +1,9 @@
+# Reviewed WS4 Preflight/SQLite/independent-process roots; Linux execution only.
+github.com/Kome-Lab/Autostream-Updater/internal/localexecutor/registry TestIUWS4ClosureRequiresExplicitContract
+github.com/Kome-Lab/Autostream-Updater/internal/localexecutor/registry TestIUWS4ClosureAssessment
+github.com/Kome-Lab/Autostream-Updater/internal/localexecutor/registry TestIUWS4ClosureConfigIsDetached
+github.com/Kome-Lab/Autostream-Updater/internal/localexecutor/registry TestIUWS4ClosureSQLiteCaller
+github.com/Kome-Lab/Autostream-Updater/internal/localexecutor/registry TestIUWS4ClosureSQLiteBoundaries
+github.com/Kome-Lab/Autostream-Updater/internal/localexecutor/registry TestIUWS4ClosureCancelCloseBorrow
+github.com/Kome-Lab/Autostream-Updater/internal/localexecutor/registry TestIUWS4ClosurePartialRestore
+github.com/Kome-Lab/Autostream-Updater/internal/localexecutor/registry TestIUWS4ClosureProcessCoverage

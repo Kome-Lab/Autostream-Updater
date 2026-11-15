@@ -1,0 +1,2 @@
+# Actual Encoder process observations through actual temporary SQLite CheckEncoded.
+github.com/Kome-Lab/Autostream-Updater/internal/localexecutor/registry TestIUWS4MediaCompletionCrossRepository
