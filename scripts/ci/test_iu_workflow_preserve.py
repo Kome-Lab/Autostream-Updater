@@ -33,5 +33,16 @@ class WorkflowPreservationTests(unittest.TestCase):
             GUARD.verify(before, after.replace("go test ./...", "true"), "updater")
 
 
+    def test_ws6_named_test_only_addition_is_separate_from_legacy_steps(self):
+        fixture = "name: v3 Release Return Requirements\non:\n  pull_request:\n    branches: [v3-dev]\n\npermissions:\n  contents: read\njobs:\n  v3-release-requirements-checks:\n    steps:\n      - uses: actions/checkout@" + "a" * 40 + "\n        with:\n          fetch-depth: 0\n          persist-credentials: false\n      - uses: actions/setup-go@" + "b" * 40 + "\n        with:\n          go-version: '1.26.5'\n      - run: bash scripts/ci/ws6-checks.sh\n"
+        GUARD.verify_ws6_addition(fixture)
+        for before, after in [("[v3-dev]", "[main]"), ("contents: read", "contents: write"), ("1.26.5", "1.27.0"), ("scripts/ci/ws6-checks.sh", "true")]:
+            with self.subTest(change=after), self.assertRaises(AssertionError):
+                GUARD.verify_ws6_addition(fixture.replace(before, after))
+        for addition in ["      - run: docker push example/image\n", "      - run: gh release create v3\n", "      - continue-on-error: true\n", "      - uses: actions/checkout@main\n", "      - name: unpinned\n        uses: actions/checkout@main\n"]:
+            with self.subTest(addition=addition), self.assertRaises(AssertionError):
+                GUARD.verify_ws6_addition(fixture + addition)
+
+
 if __name__ == "__main__":
     unittest.main()

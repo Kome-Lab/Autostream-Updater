@@ -20,13 +20,14 @@ const (
 // No Writer accepts this type. A future commit must repeat the checks under its
 // actual Backend enforcement boundary; historical ELIGIBLE cannot authorize it.
 type PreflightResult struct {
-	Status    PreflightStatus
-	Reason    string
-	Scope     Scope
-	Execution Execution
-	Binding   Binding
-	Observed  *Reference
-	Frame     BackendReadFrame
+	Status              PreflightStatus
+	Reason              string
+	Scope               Scope
+	Execution           Execution
+	Binding             Binding
+	Observed            *Reference
+	Frame               BackendReadFrame
+	ReleaseRequirements *ReleaseRequirementsResult `json:",omitempty"`
 }
 
 func (PreflightResult) AuthorizesMutation() bool { return false }
@@ -156,11 +157,12 @@ type PreflightVerifier interface {
 }
 
 type ConditionalCommitPreflight struct {
-	port       *SQLiteReadPort
-	authorizer QueryAuthorizer
-	verifier   PreflightVerifier
-	guard      PreflightGuardReadPort
-	closure    *closureReadAdapter
+	port                *SQLiteReadPort
+	authorizer          QueryAuthorizer
+	verifier            PreflightVerifier
+	guard               PreflightGuardReadPort
+	closure             *closureReadAdapter
+	releaseRequirements *releaseRequirementsAdapter
 }
 
 func NewConditionalCommitPreflight(port *SQLiteReadPort, authorizer QueryAuthorizer, verifier PreflightVerifier, guard PreflightGuardReadPort) (*ConditionalCommitPreflight, error) {
@@ -307,6 +309,14 @@ func (p *ConditionalCommitPreflight) Check(ctx context.Context, query LookupRequ
 			return result, nil
 		}
 	}
+	if p.releaseRequirements != nil {
+		evaluation, releaseStatus, releaseReason := p.checkReleaseRequirements(ctx, request, raw)
+		result.ReleaseRequirements = &evaluation
+		if releaseStatus != PreflightEligible {
+			result.Status, result.Reason = releaseStatus, releaseReason
+			return result, nil
+		}
+	}
 
 	// Detect changed detached payloads after Guard/Continuity callbacks. This
 	// does not create distributed atomicity or promise absence of later changes.
@@ -322,6 +332,9 @@ func (p *ConditionalCommitPreflight) Check(ctx context.Context, query LookupRequ
 	result.Status, result.Reason = PreflightEligible, "conditions_observed"
 	if p.closure != nil {
 		result.Reason = "closure_conditions_observed"
+	}
+	if p.releaseRequirements != nil {
+		result.Reason = "release_requirements_observed"
 	}
 	return result, nil
 }

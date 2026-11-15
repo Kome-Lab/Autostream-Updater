@@ -1,0 +1,43 @@
+name: v3 Release Return Requirements
+on:
+  pull_request:
+    branches: [v3-dev]
+
+permissions:
+  contents: read
+
+jobs:
+  v3-release-requirements-checks:
+    name: v3-release-requirements-checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      GOTOOLCHAIN: local
+      GOWORK: 'off'
+      GOFLAGS: '-mod=readonly'
+      GOTELEMETRY: 'off'
+      GOMAXPROCS: '2'
+      IU_WS6_CANDIDATE_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - name: Checkout exact candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.IU_WS6_CANDIDATE_SHA }}
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Set up pinned Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version: '1.26.5'
+          check-latest: false
+          cache: false
+      - name: Verify pure evaluator, actual readiness caller and required roots
+        run: bash scripts/ci/ws6-checks.sh
+      - name: Preserve exact execution evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: iu-ws6-updater-root-events-${{ github.sha }}
+          path: ${{ runner.temp }}/ws6-*.json
+          if-no-files-found: error
+          retention-days: 14
