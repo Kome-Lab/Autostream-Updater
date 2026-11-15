@@ -138,7 +138,7 @@ jobs:
       IU_UPDATER_CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
       # Replace only with the reviewed Encoder candidate containing the actual
       # closure observation helper; this zero value blocks premature execution.
-      IU_ER_CANDIDATE_SHA: '06075915574acb85b5756d7dbcec0decc7ad0767'
+      IU_ER_CANDIDATE_SHA: '7c7ec14d2b06b866ebd5b006331f55ba01da8dfe'
     defaults:
       run:
         working-directory: updater
