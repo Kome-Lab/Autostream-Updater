@@ -160,6 +160,7 @@ type ConditionalCommitPreflight struct {
 	authorizer QueryAuthorizer
 	verifier   PreflightVerifier
 	guard      PreflightGuardReadPort
+	closure    *closureReadAdapter
 }
 
 func NewConditionalCommitPreflight(port *SQLiteReadPort, authorizer QueryAuthorizer, verifier PreflightVerifier, guard PreflightGuardReadPort) (*ConditionalCommitPreflight, error) {
@@ -299,6 +300,13 @@ func (p *ConditionalCommitPreflight) Check(ctx context.Context, query LookupRequ
 		result.Status, result.Reason = status, reason
 		return result, nil
 	}
+	if p.closure != nil {
+		status, reason = p.checkClosure(ctx, request, raw)
+		if status != PreflightEligible {
+			result.Status, result.Reason = status, reason
+			return result, nil
+		}
+	}
 
 	// Detect changed detached payloads after Guard/Continuity callbacks. This
 	// does not create distributed atomicity or promise absence of later changes.
@@ -312,6 +320,9 @@ func (p *ConditionalCommitPreflight) Check(ctx context.Context, query LookupRequ
 		return result, nil
 	}
 	result.Status, result.Reason = PreflightEligible, "conditions_observed"
+	if p.closure != nil {
+		result.Reason = "closure_conditions_observed"
+	}
 	return result, nil
 }
 

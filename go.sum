@@ -38,6 +38,8 @@ github.com/Kome-Lab/Autostream-Contracts/v3evidence v0.0.0-20261113091349-790be8
 github.com/Kome-Lab/Autostream-Contracts/v3evidence v0.0.0-20261113091349-790be850e98c/go.mod h1:5qiLRYYDPqmluMD9xBGaY2pLzpzkwZROO7aHhwWeN4w=
 github.com/Kome-Lab/Autostream-Contracts/v3evidence v0.0.0-20261113172311-45aaa9932bcd h1:/T2lDdUbHvw8vi3EqlEQV62vMrTH2M0cIeAiwBl8BUI=
 github.com/Kome-Lab/Autostream-Contracts/v3evidence v0.0.0-20261113172311-45aaa9932bcd/go.mod h1:5qiLRYYDPqmluMD9xBGaY2pLzpzkwZROO7aHhwWeN4w=
+github.com/Kome-Lab/Autostream-Contracts/v3lifecycle v0.0.0-20261115145906-d32ea3514b1c h1:HfswOPIR7VcFoko8a5LL0YqtRP1UGc6wfuFyggBOIXo=
+github.com/Kome-Lab/Autostream-Contracts/v3lifecycle v0.0.0-20261115145906-d32ea3514b1c/go.mod h1:4mdtG844J5jWEQgB78LBHQEjzbhK+qc0ACLS7+Vlmzw=
 github.com/alessio/shellescape v1.4.1 h1:V7yhSDDn8LP4lc4jS8pFkt0zCnzVJlG5JXy9BVKJUX0=
 github.com/alessio/shellescape v1.4.1/go.mod h1:PZAiSCk0LJaZkiCSkPv8qIobYglO3FPpyFjDCtHLS30=
 github.com/asaskevich/govalidator v0.0.0-20230301143203-a9d515a09cc2 h1:DklsrG3dyBCFEj5IhUbnKptjxatkF07cF2ak3yi77so=
