@@ -21,9 +21,9 @@
     "scripts/ci/iu-checks.sh": "2d7bce9e1dcf4859625f0427d144aa27b1d61b792ac2c55228a28d06d7ce0d47",
     "scripts/ci/iu-json-events.py": "bd8fce46868353156b77c9ec0f8fdfa1908fa27121460227e0951559fe12fadc",
     "scripts/ci/iu-module-pin.py": "73149fa31efa702ad80579a901ed77d6d67f2d9b8d29184c95e46e595b5ccc32",
-    "scripts/ci/iu-required-tests.txt": "7bec960591efaa396e58c94fdbe50a578788d782266653f0c4e82c95029fd7fd",
+    "scripts/ci/iu-required-tests.txt": "8e755306336913ef9c505965957b03245aa6d45e55f0009c207d78e9faba64ea",
     "scripts/ci/iu-secret-scan.py": "e684ff48169e29687e9b41f0aa219c0efe05291dfb51bdbfd71edc1d768eb8a6",
-    "scripts/ci/iu-source-boundary.py": "91d68c22d22e741f2549c170d98756f519049eb569391d90c55dfb6a0aa8afc4",
+    "scripts/ci/iu-source-boundary.py": "8c5bb2a9ae5feaf02ab52abf3dd9a9d4a6eb1e2ca269a7814cadcb1a8c160683",
     "scripts/ci/iu-workflow-preserve.py": "699385e1bcdc55a8172ad580ffea54ac3901502de207e3e5e4d3978b4cfa1981",
     "scripts/ci/test_iu_json_events.py": "f11ec9ce8cb0ebfcbfe30814c06db35798e107a90f43383a75a266ad329a4a01",
     "scripts/ci/test_iu_workflow_preserve.py": "23d6408177cf466a39dcf7867e16227d6acf0d2f2ff71ce9395ae196881fb465",
@@ -37,7 +37,8 @@
     "internal/localexecutor/registry/product_read_query_test.go": "1efd84ad0b097fab84c72cc49a5a94b4499fd7aa94fd5af9e6ef528601c6d26b",
     "internal/releasequalification/capture_metadata.go": "de0fa176130d3ec8f62cb5dc57c285d800a80dc776ad0942fa52e6a6bff93d2c",
     "internal/releasequalification/capture_metadata_test.go": "9684b53d919ea60154877b08aaf0cfa75fcd2351ef7226bec20b576f40c366b1",
-    "scripts/ci/test_iu_merge_boundary.py": "3d9fe0fa1c597978dd56ff71cbeea93444cd43e2d14e12b24643b44e60f61ff9"
+    "scripts/ci/test_iu_merge_boundary.py": "3d9fe0fa1c597978dd56ff71cbeea93444cd43e2d14e12b24643b44e60f61ff9",
+    "internal/localexecutor/registry/product_read_query_process_linux_test.go": "8c7524a466ec71ff03c3a6005d1ca627fdd8040941208acd5ce8a218e620d1e7"
   },
   "patches": {
     ".github/workflows/v3-dev-ci.yml": {

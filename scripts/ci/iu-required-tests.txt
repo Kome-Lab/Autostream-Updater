@@ -10,3 +10,4 @@ github.com/Kome-Lab/Autostream-Updater/internal/localexecutor/registry TestIUWS4
 github.com/Kome-Lab/Autostream-Updater/internal/localexecutor/registry TestIUWS402ProductReadClosedByDefault
 github.com/Kome-Lab/Autostream-Updater/internal/localexecutor/registry TestIUWS402ProductReadDoesNotRevealRequest
 github.com/Kome-Lab/Autostream-Updater/internal/localexecutor/registry TestIUWS402ProductReadSQLite
+github.com/Kome-Lab/Autostream-Updater/internal/localexecutor/registry TestIUWS402ProductReadIndependentProcess

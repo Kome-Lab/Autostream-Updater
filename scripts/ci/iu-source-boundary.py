@@ -25,7 +25,7 @@ def digest(data):
 # Only this reviewed upstream baseline change may enter the exact PR merge.
 PR_BASE_BEFORE_STPORT = "e92096ed4a4edce2ec05ce7b7cadad39a44f1e61"
 PR_BASE_WITH_STPORT = "4af0d50f35a95cf3e335ef4f51da608e1e242f6f"
-IU_FIXED_CANDIDATE_PARENT = "5741d48d94f6fe7c6727f637ea32667860882dfd"
+IU_FIXED_CANDIDATE_PARENT = "6843a2b2c94cc380d46f9b9dd6fca6f2c3e54c8c"
 STPORT_BLOBS = {
     "scripts/ci/test_verify_go_test_evidence.py": (
         "602b5f33164842938c0a20428824d35a97ddecca",
