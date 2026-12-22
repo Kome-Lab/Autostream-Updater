@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -18,6 +19,7 @@ func run(args []string, in io.Reader, out, diagnostic io.Writer) int {
 	flags := flag.NewFlagSet("check-v3-release-requirements", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	describe := flags.Bool("describe", false, "print the exact non-authority evaluator contract")
+	capture := flags.Bool("capture-metadata", false, "evaluate submitted preservation metadata; no live capture")
 	maxBytes := flags.Int("max-input-bytes", 0, "required explicit positive input budget")
 	maxDepth := flags.Int("max-depth", 0, "required explicit positive JSON depth budget")
 	if flags.Parse(args) != nil || flags.NArg() != 0 {
@@ -25,7 +27,7 @@ func run(args []string, in io.Reader, out, diagnostic io.Writer) int {
 		return 2
 	}
 	if *describe {
-		if *maxBytes != 0 || *maxDepth != 0 {
+		if *capture || *maxBytes != 0 || *maxDepth != 0 {
 			fmt.Fprintln(diagnostic, "checker_arguments_invalid")
 			return 2
 		}
@@ -42,6 +44,14 @@ func run(args []string, in io.Reader, out, diagnostic io.Writer) int {
 	if err != nil {
 		fmt.Fprintln(diagnostic, "checker_input_unavailable")
 		return 2
+	}
+	if *capture {
+		result, err := releasequalification.GenerateCapture(context.Background(), data, *maxBytes, *maxDepth)
+		if err != nil || json.NewEncoder(out).Encode(result) != nil {
+			fmt.Fprintln(diagnostic, "checker_capture_unavailable")
+			return 2
+		}
+		return 0
 	}
 	descriptor, err := releasequalification.Decode(data, *maxBytes, *maxDepth)
 	if err != nil {

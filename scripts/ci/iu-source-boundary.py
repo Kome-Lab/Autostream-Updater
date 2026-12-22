@@ -22,6 +22,51 @@ def digest(data):
     return hashlib.sha256(canonical(data)).hexdigest()
 
 
+# Only this reviewed upstream baseline change may enter the exact PR merge.
+PR_BASE_BEFORE_STPORT = "e92096ed4a4edce2ec05ce7b7cadad39a44f1e61"
+PR_BASE_WITH_STPORT = "4af0d50f35a95cf3e335ef4f51da608e1e242f6f"
+IU_FIXED_CANDIDATE_PARENT = "5741d48d94f6fe7c6727f637ea32667860882dfd"
+STPORT_BLOBS = {
+    "scripts/ci/test_verify_go_test_evidence.py": (
+        "602b5f33164842938c0a20428824d35a97ddecca",
+        "186f168e13eff5c187e6a6048f64d662f760b8a5",
+    ),
+    "scripts/ci/verify-go-test-evidence.py": (
+        "46c6aa9dc028b16beced1c19e2e4fbc4e1ce1feb",
+        "99309771605d0a339378f32756fb5e2b10d3845f",
+    ),
+}
+
+
+def _modified_stport(compare, left, right):
+    delta = compare("diff", "--name-status", "--no-renames", left, right, "--").splitlines()
+    assert sorted(delta) == sorted("M\t" + path for path in STPORT_BLOBS), "ST-PORT delta is not exactly two modified files"
+
+
+def _exact_blob(compare, ref, path, sha):
+    line = compare("ls-tree", "--full-tree", ref, "--", path).strip()
+    assert line == f"100644 blob {sha}\t{path}", "ST-PORT raw blob or mode changed"
+
+
+def verify_reviewed_merge(compare):
+    # The default v3 PR checkout is a synthesized merge, not the topic HEAD.
+    # Apply this exception only when both parents and all imported bytes prove
+    # that history. Topics keep the original strict path and byte checks.
+    merge = compare("rev-list", "--parents", "-n", "1", "HEAD").split()
+    assert len(merge) == 3 and merge[1] == PR_BASE_WITH_STPORT, "unexpected merge ancestry"
+    topic = merge[2]
+    assert compare("rev-list", "--parents", "-n", "1", topic).split() == [
+        topic, IU_FIXED_CANDIDATE_PARENT
+    ], "unexpected candidate parent"
+    _modified_stport(compare, PR_BASE_BEFORE_STPORT, PR_BASE_WITH_STPORT)
+    _modified_stport(compare, topic, "HEAD")
+    for path, (before, after) in STPORT_BLOBS.items():
+        _exact_blob(compare, PR_BASE_BEFORE_STPORT, path, before)
+        _exact_blob(compare, topic, path, before)
+        _exact_blob(compare, PR_BASE_WITH_STPORT, path, after)
+        _exact_blob(compare, "HEAD", path, after)
+
+
 def main():
     manifest = json.loads(pathlib.Path(MANIFEST).read_text(encoding="utf-8"))
     assert manifest["schema"] == 1 and manifest["baseline"] == BASELINE, "IU manifest baseline/version changed"
@@ -46,6 +91,12 @@ def main():
         assert status in {"A", "M"}, "IU removed or renamed preserved source: " + path
         assert not (path.endswith(".sql") and status != "A"), "IU changed an existing Migration: " + path
         changed[path] = status
+    if set(changed) != owned:
+        assert owned.isdisjoint(STPORT_BLOBS), "ST-PORT belongs to the independently reviewed base"
+        assert set(changed) == owned | set(STPORT_BLOBS), "IU changed paths differ from exact reviewed manifest plus ST-PORT"
+        verify_reviewed_merge(git)
+        for path in STPORT_BLOBS:
+            assert changed.pop(path) == "M", "invalid ST-PORT classification"
     assert set(changed) == owned, "IU changed paths differ from exact reviewed manifest"
     for path, expected in new.items():
         assert changed[path] == "A", "existing source reclassified as new: " + path

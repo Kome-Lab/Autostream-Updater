@@ -16,7 +16,7 @@ for mode in native cgo-free race; do
   flags=()
   if test "$mode" = race; then flags=(-race); fi
   if test "$mode" = cgo-free; then export CGO_ENABLED=0; else export CGO_ENABLED=1; fi
-  go test -p 1 -count=1 -timeout=10m "${flags[@]}" -json ./internal/localexecutor/registry -run '^TestIUWS4Closure' | tee "$RUNNER_TEMP/iu-$mode.json"
+  go test -p 1 -count=1 -timeout=10m "${flags[@]}" -json ./internal/localexecutor/registry -run '^Test(IUWS4Closure|IUWS402ProductRead)' | tee "$RUNNER_TEMP/iu-$mode.json"
   python3 scripts/ci/iu-json-events.py scripts/ci/iu-required-tests.txt "$RUNNER_TEMP/iu-$mode.json"
 done
 # Existing mandatory steps still execute all Go tests/vet, entrypoint builds,

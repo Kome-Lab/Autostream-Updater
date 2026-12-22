@@ -7,3 +7,6 @@ github.com/Kome-Lab/Autostream-Updater/internal/localexecutor/registry TestIUWS4
 github.com/Kome-Lab/Autostream-Updater/internal/localexecutor/registry TestIUWS4ClosureCancelCloseBorrow
 github.com/Kome-Lab/Autostream-Updater/internal/localexecutor/registry TestIUWS4ClosurePartialRestore
 github.com/Kome-Lab/Autostream-Updater/internal/localexecutor/registry TestIUWS4ClosureProcessCoverage
+github.com/Kome-Lab/Autostream-Updater/internal/localexecutor/registry TestIUWS402ProductReadClosedByDefault
+github.com/Kome-Lab/Autostream-Updater/internal/localexecutor/registry TestIUWS402ProductReadDoesNotRevealRequest
+github.com/Kome-Lab/Autostream-Updater/internal/localexecutor/registry TestIUWS402ProductReadSQLite
