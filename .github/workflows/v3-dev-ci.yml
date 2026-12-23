@@ -29,6 +29,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
           submodules: false
           lfs: false
       - name: Set up pinned Go
@@ -44,6 +45,10 @@ jobs:
           test "$(go env GOVERSION)" = go1.26.5
           test "$(awk '$1 == "go" { print $2 }' go.mod)" = 1.26.5
           go version
+      - name: Verify pinned Contracts evidence source
+        run: bash scripts/ci/verify-v3-evidence-module.sh
+      - name: Required IU-WS4 product preflight and independent-process inventory
+        run: bash scripts/ci/iu-checks.sh
       - name: Check gofmt
         shell: bash
         run: |
@@ -56,10 +61,178 @@ jobs:
             exit 1
           fi
       - name: Test all Go packages
-        run: go test -p 1 ./...
+        shell: bash
+        run: |
+          set -euo pipefail
+          go test -p 1 -count=1 -json ./... | tee "${RUNNER_TEMP}/v3-tests.json"
+      - name: Require canonical adapter test execution
+        shell: bash
+        run: |
+          set -euo pipefail
+          while IFS= read -r required; do
+            test -n "$required" || continue
+            test "$(jq -sr --arg name "$required" '[.[]|select(.Test==$name and .Action=="run")]|length' "${RUNNER_TEMP}/v3-tests.json")" = 1
+            test "$(jq -sr --arg name "$required" '[.[]|select(.Test==$name and .Action=="pass")]|length' "${RUNNER_TEMP}/v3-tests.json")" = 1
+            test "$(jq -sr --arg name "$required" '[.[]|select(.Test==$name and (.Action=="skip" or .Action=="fail"))]|length' "${RUNNER_TEMP}/v3-tests.json")" = 0
+          done < scripts/ci/c10-canonical-required-tests.txt
       - name: Vet all Go packages
         run: go vet -p 1 ./...
       - name: Build existing Go entrypoints
         run: go build -p 1 ./cmd/autostream-updater-agent ./cmd/autostream-local-executor
+      - name: Test SQLite and canonical adapter without CGO
+        run: CGO_ENABLED=0 go test -p 1 -count=1 -run '^Test(SQLite|CanonicalAdapter|Validation)' ./internal/localexecutor/registry
+      - name: Race-test SQLite and canonical adapter
+        run: CGO_ENABLED=1 go test -race -p 1 -count=1 -run '^Test(SQLite|CanonicalAdapter|Validation)' ./internal/localexecutor/registry
+      - name: Cross-build CGO-free Linux entrypoints and registry
+        shell: bash
+        run: |
+          set -euo pipefail
+          for arch in amd64 arm64; do
+            CGO_ENABLED=0 GOOS=linux GOARCH="${arch}" go build -p 1 -trimpath ./cmd/autostream-updater-agent ./cmd/autostream-local-executor
+            CGO_ENABLED=0 GOOS=linux GOARCH="${arch}" go test -p 1 -trimpath -c ./internal/localexecutor/registry -o "${RUNNER_TEMP}/registry-linux-${arch}.test"
+            go version -m "${RUNNER_TEMP}/registry-linux-${arch}.test"
+            sha256sum "${RUNNER_TEMP}/registry-linux-${arch}.test"
+          done
+      - name: Checkout fixed pre-adapter C10 baseline
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Kome-Lab/Autostream-Updater
+          ref: 6f71ee3a0906665f0a639abf69c27749ba211dc7
+          path: .c10-baseline
+          persist-credentials: false
+      - name: Read actual old SQLite records with candidate
+        run: bash scripts/ci/c10_baseline_records.sh
+      - name: Checkout fixed CP product resolver
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Kome-Lab/Autostream-ControlPanel
+          ref: d8ff3362ab29780a9fe605eb260b13293d09abe9
+          path: .c10-interop-cp
+          persist-credentials: false
+      - name: Candidate C10 to fixed CP product resolver and back
+        run: bash scripts/ci/c10-cp-interop.sh
       - name: Verify module files unchanged
         run: git diff --exit-code -- go.mod go.sum
+      - name: Checkout fixed pre-diagnostic C10
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Kome-Lab/Autostream-Updater
+          ref: a697b9ffc17fbcd45b636418e0713bd06e301a44
+          path: .c10-diagnostic-before
+          persist-credentials: false
+      - name: Compare old, pre-diagnostic and candidate Decode and real CheckEncoded
+        run: bash scripts/ci/c10_request_diagnostics.sh
+      - name: Require exact WS6-05 named execution from existing v3 JSON
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(go env GOVERSION)" = go1.26.5
+          test "$(go env GOOS)" = linux
+          checked_head="$(git rev-parse HEAD)"
+          test "$checked_head" = "$GITHUB_SHA"
+          git log -1 --format='WS6-05 tested commit: %H%nWS6-05 tested tree: %T%nWS6-05 tested parents: %P' > "$RUNNER_TEMP/ws605-v3-checkout.txt"
+          go version >> "$RUNNER_TEMP/ws605-v3-checkout.txt"
+          printf 'Event: %s\nEvent SHA: %s\nRun ID: %s\nRun attempt: %s\n' "$GITHUB_EVENT_NAME" "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> "$RUNNER_TEMP/ws605-v3-checkout.txt"
+          python3 scripts/ci/ws6-05-json-evidence.py scripts/ci/ws6-05-ci-required-tests.txt "$RUNNER_TEMP/v3-tests.json" | tee "$RUNNER_TEMP/ws605-v3-validation.json"
+      - name: Preserve original v3 JSON and WS6-05 evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: iu-ws605-v3-all-package-events-${{ github.sha }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/v3-tests.json
+            ${{ runner.temp }}/ws605-v3-checkout.txt
+            ${{ runner.temp }}/ws605-v3-validation.json
+          if-no-files-found: error
+          retention-days: 14
+
+  v3-product-cross-repository-checks:
+    name: v3-product-cross-repository-checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    env:
+      GOTOOLCHAIN: local
+      GOWORK: 'off'
+      GOFLAGS: '-mod=readonly'
+      GOTELEMETRY: 'off'
+      GOMAXPROCS: '2'
+      IU_UPDATER_CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      # Replace only with the reviewed Encoder candidate containing the actual
+      # closure observation helper; this zero value blocks premature execution.
+      IU_ER_CANDIDATE_SHA: '7c7ec14d2b06b866ebd5b006331f55ba01da8dfe'
+    defaults:
+      run:
+        working-directory: updater
+        shell: bash
+    steps:
+      - name: Checkout exact Updater candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.IU_UPDATER_CANDIDATE_SHA }}
+          path: updater
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require a frozen Encoder candidate
+        run: |
+          set -euo pipefail
+          test "$IU_ER_CANDIDATE_SHA" != 0000000000000000000000000000000000000000
+          test "${#IU_ER_CANDIDATE_SHA}" = 40
+      - name: Checkout exact Encoder candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Kome-Lab/Autostream-Encoder-Recorder
+          ref: ${{ env.IU_ER_CANDIDATE_SHA }}
+          path: encoder
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: '1.26.5'
+          check-latest: false
+          cache: false
+      - name: Verify exact source trees and the same immutable shared pin
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$IU_UPDATER_CANDIDATE_SHA"
+          test "$(git -C ../encoder rev-parse HEAD)" = "$IU_ER_CANDIDATE_SHA"
+          test "$(go env GOVERSION)" = go1.26.5
+          git log -1 --format='Updater tested commit: %H%nUpdater tested tree: %T'
+          git -C ../encoder log -1 --format='Encoder tested commit: %H%nEncoder tested tree: %T'
+          python3 scripts/ci/iu-source-boundary.py
+          python3 scripts/ci/iu-module-pin.py cdc106ab795623e41e2fe42a73c598c782e5c8de --download
+          (cd ../encoder && python3 scripts/ci/iu-source-boundary.py)
+          (cd ../encoder && python3 scripts/ci/iu-module-pin.py 8c17e7389ccdb3429f1e59a1a6147b27fe3c3793 --download)
+      - name: Actual Media completion through SQLite CheckEncoded, Native and Race
+        run: |
+          set -euo pipefail
+          export IU_WS3_ER_SOURCE="$GITHUB_WORKSPACE/encoder"
+          for mode in native race; do
+            flags=()
+            if test "$mode" = race; then
+              flags=(-race)
+              export CGO_ENABLED=1
+            else
+              export CGO_ENABLED=0
+            fi
+            export IU_WS3_ER_BINARY="$RUNNER_TEMP/iu-encoder-closure-$mode.test"
+            (cd ../encoder && go test -p 1 "${flags[@]}" -tags=iu_crossrepo -c ./internal/httpapi -o "$IU_WS3_ER_BINARY")
+            go test -p 1 "${flags[@]}" -tags=iu_crossrepo -count=1 -timeout=5m -json ./internal/localexecutor/registry -run '^TestIUWS4MediaCompletionCrossRepository$' | tee "$RUNNER_TEMP/iu-cross-repository-$mode.json"
+            python3 scripts/ci/iu-json-events.py scripts/ci/ws4-crossrepo-required-tests.txt "$RUNNER_TEMP/iu-cross-repository-$mode.json"
+            for name in actual_pending_media_reaches_sqlite_preflight empty_queue_retains_physical_liability completed_media_is_not_a_seal missing_actual_media_member_refused; do
+              for action in run pass; do
+                test "$(jq -sr --arg name "TestIUWS4MediaCompletionCrossRepository/$name" --arg action "$action" '[.[] | select(.Package=="github.com/Kome-Lab/Autostream-Updater/internal/localexecutor/registry" and .Test==$name and .Action==$action)] | length' "$RUNNER_TEMP/iu-cross-repository-$mode.json")" = 1
+              done
+            done
+          done
+          git diff --exit-code -- go.mod go.sum
+          git -C ../encoder diff --exit-code -- go.mod go.sum
+      - name: Preserve cross-repository execution evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: iu-updater-encoder-root-events-${{ github.sha }}
+          path: ${{ runner.temp }}/iu-cross-repository-*.json
+          if-no-files-found: error
+          retention-days: 14

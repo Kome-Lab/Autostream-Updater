@@ -1,0 +1,12 @@
+# Pure evaluator + actual read-only WS4 SQLite composition. Linux Native/CGO-free/Race.
+github.com/Kome-Lab/Autostream-Updater/internal/releasequalification TestIUWS6NoImplicitQualification
+github.com/Kome-Lab/Autostream-Updater/internal/releasequalification TestIUWS6Conformance
+github.com/Kome-Lab/Autostream-Updater/internal/releasequalification TestIUWS6StrictDescriptor
+github.com/Kome-Lab/Autostream-Updater/internal/releasequalification TestIUWS6CommonRestoreLimit
+github.com/Kome-Lab/Autostream-Updater/tools/check-v3-release-requirements TestIUWS6CheckerNoAuthority
+github.com/Kome-Lab/Autostream-Updater/internal/localexecutor/registry TestIUWS6ReleaseReadinessCaller
+github.com/Kome-Lab/Autostream-Updater/internal/localexecutor/registry TestIUWS6ReleaseReadinessBoundaries
+github.com/Kome-Lab/Autostream-Updater/internal/localexecutor/registry TestIUWS6ReleaseCurrentnessBarrier
+github.com/Kome-Lab/Autostream-Updater/internal/localexecutor/registry TestIUWS6ReleaseCancelBorrow
+github.com/Kome-Lab/Autostream-Updater/internal/releasequalification TestIUWS602CaptureMetadata
+github.com/Kome-Lab/Autostream-Updater/internal/releasequalification TestIUWS602CaptureCanceledAndStrict
