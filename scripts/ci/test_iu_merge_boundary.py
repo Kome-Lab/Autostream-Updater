@@ -36,6 +36,7 @@ class MergeBoundary(unittest.TestCase):
         for key, replacement in (
             (merge, f"{'2' * 40} {'3' * 40} {topic}"),
             (topic_history, f"{topic} {'5' * 40}"),
+            (topic_history, f"{topic} 6843a2b2c94cc380d46f9b9dd6fca6f2c3e54c8c"),
             (base_delta, delta + "\nM\tunexpected.py"),
             (merge_delta, delta + "\nM\ttopic-file.go"),
             (merge_delta, delta.splitlines()[0]),

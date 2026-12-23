@@ -122,6 +122,29 @@ jobs:
           persist-credentials: false
       - name: Compare old, pre-diagnostic and candidate Decode and real CheckEncoded
         run: bash scripts/ci/c10_request_diagnostics.sh
+      - name: Require exact WS6-05 named execution from existing v3 JSON
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(go env GOVERSION)" = go1.26.5
+          test "$(go env GOOS)" = linux
+          checked_head="$(git rev-parse HEAD)"
+          test "$checked_head" = "$GITHUB_SHA"
+          git log -1 --format='WS6-05 tested commit: %H%nWS6-05 tested tree: %T%nWS6-05 tested parents: %P' > "$RUNNER_TEMP/ws605-v3-checkout.txt"
+          go version >> "$RUNNER_TEMP/ws605-v3-checkout.txt"
+          printf 'Event: %s\nEvent SHA: %s\nRun ID: %s\nRun attempt: %s\n' "$GITHUB_EVENT_NAME" "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> "$RUNNER_TEMP/ws605-v3-checkout.txt"
+          python3 scripts/ci/ws6-05-json-evidence.py scripts/ci/ws6-05-ci-required-tests.txt "$RUNNER_TEMP/v3-tests.json" | tee "$RUNNER_TEMP/ws605-v3-validation.json"
+      - name: Preserve original v3 JSON and WS6-05 evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: iu-ws605-v3-all-package-events-${{ github.sha }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/v3-tests.json
+            ${{ runner.temp }}/ws605-v3-checkout.txt
+            ${{ runner.temp }}/ws605-v3-validation.json
+          if-no-files-found: error
+          retention-days: 14
 
   v3-product-cross-repository-checks:
     name: v3-product-cross-repository-checks

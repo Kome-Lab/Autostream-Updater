@@ -1,0 +1,24 @@
+# Independent R07 implementation-regression names; not the R03 49-name input.
+github.com/Kome-Lab/Autostream-Updater/internal/releasequalification/evidence TestWS605Join49AndRepeat
+github.com/Kome-Lab/Autostream-Updater/internal/releasequalification/evidence TestWS605Dedup
+github.com/Kome-Lab/Autostream-Updater/internal/releasequalification/evidence TestWS605Provenance
+github.com/Kome-Lab/Autostream-Updater/internal/releasequalification/evidence TestWS605Provenance/wrong-tree
+github.com/Kome-Lab/Autostream-Updater/internal/releasequalification/evidence TestWS605Provenance/wrong-checkout
+github.com/Kome-Lab/Autostream-Updater/internal/releasequalification/evidence TestWS605Provenance/wrong-repository
+github.com/Kome-Lab/Autostream-Updater/internal/releasequalification/evidence TestWS605Provenance/wrong-event
+github.com/Kome-Lab/Autostream-Updater/internal/releasequalification/evidence TestWS605Provenance/wrong-publish-parent
+github.com/Kome-Lab/Autostream-Updater/internal/releasequalification/evidence TestWS605Provenance/wrong-digest
+github.com/Kome-Lab/Autostream-Updater/internal/releasequalification/evidence TestWS605Provenance/wrong-member-digest
+github.com/Kome-Lab/Autostream-Updater/internal/releasequalification/evidence TestWS605EventControls
+github.com/Kome-Lab/Autostream-Updater/internal/releasequalification/evidence TestWS605EventControls/missing
+github.com/Kome-Lab/Autostream-Updater/internal/releasequalification/evidence TestWS605EventControls/duplicate
+github.com/Kome-Lab/Autostream-Updater/internal/releasequalification/evidence TestWS605EventControls/skip
+github.com/Kome-Lab/Autostream-Updater/internal/releasequalification/evidence TestWS605EventControls/fail
+github.com/Kome-Lab/Autostream-Updater/internal/releasequalification/evidence TestWS605EventControls/duplicate-key
+github.com/Kome-Lab/Autostream-Updater/internal/releasequalification/evidence TestWS605EventControls/missing-package
+github.com/Kome-Lab/Autostream-Updater/internal/releasequalification/evidence TestWS605EventControls/unexpected-root
+github.com/Kome-Lab/Autostream-Updater/internal/releasequalification/evidence TestWS605EventControls/package-early
+github.com/Kome-Lab/Autostream-Updater/internal/releasequalification/evidence TestWS605EventControls/unexpected-child
+github.com/Kome-Lab/Autostream-Updater/internal/releasequalification/evidence TestWS605EventControls/pass-before-run
+github.com/Kome-Lab/Autostream-Updater/internal/releasequalification/evidence TestWS605StrictPlanInventory
+github.com/Kome-Lab/Autostream-Updater/tools/join-v3-feature-evidence TestWS605CLIInputBoundary
