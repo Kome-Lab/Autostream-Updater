@@ -47,6 +47,8 @@ def verify(evidence_directory, source_root, expected_lists, exact_subtests=False
     if not evidence_files:
         errors.append("no Go test JSON evidence files were produced")
     tests = defaultdict(Counter)
+    # Package execution checks are local to an evidence file; ID checks below are global.
+    tests_by_run = defaultdict(lambda: defaultdict(Counter))
     packages = defaultdict(Counter)
     completed_packages = set()
     observed_required = set()
@@ -81,13 +83,14 @@ def verify(evidence_directory, source_root, expected_lists, exact_subtests=False
                         errors.append(f"event after package completion: {path.name}:{line_number}")
                     if test:
                         tests[(package, test)][action] += 1
+                        tests_by_run[package_run][test][action] += 1
                         if test.split("/", 1)[0] in required_parents:
                             observed_required.add(test)
                     else:
                         packages[package_run][action] += 1
                         if action == "pass":
                             completed_packages.add(package_run)
-                            if any(counts["run"] != 1 or counts["pass"] != 1 for (name, _), counts in tests.items() if name == package):
+                            if any(counts["run"] != 1 or counts["pass"] != 1 for counts in tests_by_run.get(package_run, {}).values()):
                                 errors.append(f"package completed with incomplete or duplicate tests: {path.name}:{line_number}")
         except (OSError, UnicodeError):
             errors.append(f"evidence file is unreadable: {path.name}")
@@ -97,12 +100,13 @@ def verify(evidence_directory, source_root, expected_lists, exact_subtests=False
     for (filename, package), counts in packages.items():
         if counts["start"] != 1 or counts["pass"] != 1:
             errors.append(f"package execution is incomplete or duplicated: {filename}: {package}")
-    for (package, test), counts in tests.items():
+    for (_, test), counts in tests.items():
         if counts["run"] != 1 or counts["pass"] != 1:
             errors.append(f"test execution is incomplete or duplicated: {test}")
-        runs = [counts for (_, name), counts in packages.items() if name == package]
-        if not runs or any(counts["start"] != 1 or counts["pass"] != 1 for counts in runs):
-            errors.append(f"test has no complete package execution: {test}")
+    for package_run, run_tests in tests_by_run.items():
+        counts = packages.get(package_run, {})
+        if counts.get("start") != 1 or counts.get("pass") != 1:
+            errors.extend(f"test has no complete package execution: {test}" for test in run_tests)
     for test in sorted(expected_set):
         matches = [counts for (_, name), counts in tests.items() if name == test]
         if len(matches) != 1 or matches[0]["run"] != 1 or matches[0]["pass"] != 1:

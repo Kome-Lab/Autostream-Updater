@@ -33,9 +33,11 @@ class RequiredEvidenceTest(unittest.TestCase):
             {"Action": "pass", "Package": "fixture"},
         ]
 
+    def write_log(self, name, events):
+        (self.logs / name).write_text("".join(json.dumps(event) + "\n" for event in events), encoding="utf-8")
+
     def verify(self, events=None, exact=True):
-        selected = self.events if events is None else events
-        (self.logs / "test.json").write_text("".join(json.dumps(event) + "\n" for event in selected), encoding="utf-8")
+        self.write_log("test.json", self.events if events is None else events)
         return EVIDENCE.verify(self.logs, self.source, [self.required], exact)[0]
 
     def test_complete_execution(self):
@@ -106,6 +108,47 @@ class RequiredEvidenceTest(unittest.TestCase):
     def test_duplicate_test_id_across_process_files(self):
         (self.logs / "duplicate.json").write_text("".join(json.dumps(event) + "\n" for event in self.events), encoding="utf-8")
         self.assertTrue(self.verify())
+
+    def test_failed_lane_does_not_taint_complete_lane(self):
+        (self.source / "second_test.go").write_text("package fixture\nfunc TestSecond(t *testing.T) {}\n", encoding="utf-8")
+        self.required.write_text("TestClosure\nTestClosure/B1\nTestSecond\n", encoding="utf-8")
+        failure = [
+            {"Action": "start", "Package": "fixture"},
+            {"Action": "run", "Package": "fixture", "Test": "TestSecond"},
+            {"Action": "fail", "Package": "fixture", "Test": "TestSecond"},
+            {"Action": "fail", "Package": "fixture"},
+        ]
+        for good, bad in (("a.json", "b.json"), ("b.json", "a.json")):
+            with self.subTest(passing=good):
+                self.write_log(good, self.events)
+                self.write_log(bad, failure)
+                errors, _ = EVIDENCE.verify(self.logs, self.source, [self.required], True)
+                self.assertEqual(sorted([
+                    f"Go fail event: {bad}:3",
+                    f"Go fail event: {bad}:4",
+                    f"package execution is incomplete or duplicated: {bad}: fixture",
+                    "required exact test ID did not run and pass once: TestSecond",
+                    "test execution is incomplete or duplicated: TestSecond",
+                    "test has no complete package execution: TestSecond",
+                ]), errors)
+
+    def test_test_events_cannot_borrow_other_file_package_completion(self):
+        self.write_log("closed.json", [self.events[0], self.events[-1]])
+        self.write_log("orphan.json", self.events[1:-1])
+        errors, _ = EVIDENCE.verify(self.logs, self.source, [self.required], True)
+        self.assertEqual([
+            "test has no complete package execution: TestClosure",
+            "test has no complete package execution: TestClosure/B1",
+        ], errors)
+
+    def test_global_run_and_pass_cannot_be_split_across_files(self):
+        self.write_log("run.json", self.events[:3] + self.events[-1:])
+        self.write_log("pass.json", self.events[:1] + self.events[3:])
+        errors, _ = EVIDENCE.verify(self.logs, self.source, [self.required], True)
+        self.assertEqual([
+            "package completed with incomplete or duplicate tests: pass.json:4",
+            "package completed with incomplete or duplicate tests: run.json:4",
+        ], errors)
 
     def test_duplicate_source_parent(self):
         (self.source / "duplicate_test.go").write_text("package fixture\nfunc TestClosure(t *testing.T) {}\n", encoding="utf-8")
