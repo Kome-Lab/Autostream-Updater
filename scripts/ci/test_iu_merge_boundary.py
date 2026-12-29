@@ -200,3 +200,91 @@ class MergeBoundary(unittest.TestCase):
                 bad = copy.deepcopy(candidate)
                 edit(bad)
                 guard.verify_pair_manifest(bad, old)
+
+    def fixture_split(self, merged):
+        old = self.fixture_pair(True)
+        m = guard.SPLIT_BASE
+        q, x, tree = "a" * 40, "b" * 40, "c" * 40
+
+        def remap(s):
+            return s.replace("5" * 40, guard.SPLIT_BASE_PARENTS[1]).replace("6" * 40, m).replace("7" * 40, guard.SPLIT_BASE_TREE)
+
+        records = {
+            tuple(m if k == "HEAD" else m + "^{tree}" if k == "HEAD^{tree}" else remap(k) for k in key): remap(value)
+            for key, value in old.items()
+        }
+        history = ("rev-list", "--parents", "-n", "1")
+        records[history + ("HEAD",)] = f"{x} {m} {q}" if merged else f"{q} {m}"
+        records[history + (q,)] = f"{q} {m}"
+        records["rev-parse", q + "^{tree}"] = tree
+        records["rev-parse", "HEAD^{tree}"] = tree
+        records["diff", "--name-status", "--no-renames", m, q, "--"] = "\n".join(
+            ["A\t" + path for path in guard.SPLIT_NEW_TESTS] +
+            ["M\t" + path for path in guard.SPLIT_OLD_TESTS | set(guard.GUARD_CHILD_PATHS)]
+        )
+        for path, (before, after) in guard.SPLIT_TEST_BLOBS.items():
+            records["ls-tree", "--full-tree", m, "--", path] = f"100644 blob {before}\t{path}" if before else ""
+            if before:
+                records["ls-tree", "--full-tree", guard.BASELINE, "--", path] = f"100644 blob {before}\t{path}"
+            for ref in (q, "HEAD"):
+                records["ls-tree", "--full-tree", ref, "--", path] = f"100644 blob {after}\t{path}"
+        for path in guard.GUARD_CHILD_PATHS:
+            for ref in (m, q, "HEAD"):
+                records["ls-tree", "--full-tree", ref, "--", path] = f"100644 blob {'9' * 40}\t{path}"
+        return records
+
+    def test_source_split_exact_successor_and_merge(self):
+        for merged in (False, True):
+            with self.subTest(merged=merged):
+                records = self.fixture_split(merged)
+                guard.verify_split_successor(lambda *args: records[args])
+
+    def test_source_split_wrong_lineage_scope_or_bytes_refused(self):
+        records = self.fixture_split(True)
+        m, q, x, wrong = guard.SPLIT_BASE, "a" * 40, "b" * 40, "d" * 40
+        history = ("rev-list", "--parents", "-n", "1")
+        diff = ("diff", "--name-status", "--no-renames", m, q, "--")
+        old_path = sorted(guard.SPLIT_OLD_TESTS)[0]
+        new_path = sorted(guard.SPLIT_NEW_TESTS)[0]
+        ci = guard.GUARD_CHILD_PATHS[0]
+        cases = (
+            ("merge_reversed", history + ("HEAD",), f"{x} {q} {m}"),
+            ("topic_wrong_parent", history + (q,), f"{q} {wrong}"),
+            ("base_wrong_tree", ("rev-parse", m + "^{tree}"), wrong),
+            ("checkout_wrong_tree", ("rev-parse", "HEAD^{tree}"), wrong),
+            ("extra_path", diff, records[diff] + "\nM\textra.go"),
+            ("missing_path", diff, "\n".join(records[diff].splitlines()[1:])),
+            ("original_blob", ("ls-tree", "--full-tree", m, "--", old_path), f"100644 blob {wrong}\t{old_path}"),
+            ("historical_blob", ("ls-tree", "--full-tree", guard.BASELINE, "--", old_path), f"100644 blob {wrong}\t{old_path}"),
+            ("destination_exists", ("ls-tree", "--full-tree", m, "--", new_path), f"100644 blob {wrong}\t{new_path}"),
+            ("moved_test_changed", ("ls-tree", "--full-tree", q, "--", new_path), f"100644 blob {wrong}\t{new_path}"),
+            ("retained_test_changed", ("ls-tree", "--full-tree", "HEAD", "--", old_path), f"100644 blob {wrong}\t{old_path}"),
+            ("wrong_ci_mode", ("ls-tree", "--full-tree", q, "--", ci), f"100755 blob {wrong}\t{ci}"),
+        )
+        for label, key, value in cases:
+            with self.subTest(label=label), self.assertRaises(AssertionError):
+                changed = {**records, key: value}
+                guard.verify_split_successor(lambda *args: changed[args])
+
+    def test_source_split_manifest_preserves_all_prior_patches(self):
+        import copy
+        old = {"schema": 1, "baseline": guard.BASELINE, "new": {
+            p: "old" for p in guard.GUARD_CHILD_PATHS if p != guard.MANIFEST
+        } | {"prior.go": "unchanged"}, "patches": {
+            "prior2.go": {"before_sha256": "before", "after_sha256": "after", "edits": [{"old": "x", "new": "y"}]},
+        }}
+        candidate = copy.deepcopy(old)
+        candidate["new"].update({p: "split" for p in guard.SPLIT_NEW_TESTS})
+        candidate["patches"].update({p: {"before_sha256": "from", "after_sha256": "to", "edits": [{"old": "a", "new": "b"}]} for p in guard.SPLIT_OLD_TESTS})
+        guard.verify_split_manifest(candidate, old)
+        for label, edit in (
+            ("prior_digest", lambda c: c["new"].__setitem__("prior.go", "changed")),
+            ("extra_path", lambda c: c["new"].__setitem__("extra.go", "other")),
+            ("missing_new", lambda c: c["new"].pop(next(iter(guard.SPLIT_NEW_TESTS)))),
+            ("missing_patch", lambda c: c["patches"].pop(next(iter(guard.SPLIT_OLD_TESTS)))),
+            ("rewrite_prior_patch", lambda c: c["patches"]["prior2.go"].__setitem__("after_sha256", "wrong")),
+        ):
+            with self.subTest(label=label), self.assertRaises(AssertionError):
+                bad = copy.deepcopy(candidate)
+                edit(bad)
+                guard.verify_split_manifest(bad, old)

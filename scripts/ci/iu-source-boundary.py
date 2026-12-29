@@ -163,11 +163,81 @@ def verify_pair_manifest(manifest, old):
     assert candidate["edits"][:-1] == prior["edits"] and len(candidate["edits"]) == len(prior["edits"]) + 1, "WS4-06 workflow patch is not one additive edit"
 
 
+
+# Generic CI maintenance: preserve the exact adopted Pair merge and move only
+# two existing SQLite test groups into two additional same-package test files.
+SPLIT_BASE = "1a08c81ecc6a0a0364254a146e0bbf3d1b3f4071"
+SPLIT_BASE_TREE = "013ca807506013e7b36da2e79249e1e1409a8284"
+SPLIT_BASE_PARENTS = (PAIR_BASE, "e4f3d131092a24c436cd64fdf411a7cb49e883af")
+SPLIT_TEST_BLOBS = {
+    "internal/localexecutor/registry/sqlite_preflight_test.go": ("c1bc032ec47e297b6a84f5d6f2028f131c9f5187", "c83789d2fa3efd35912a63390f763fde3d590ccf"),
+    "internal/localexecutor/registry/sqlite_read_test.go": ("88bc36c4a8894ac9ba6d1a9e364fc70355c6b97a", "f3e92a7b4c2d149dbf29ba87bfabd10667d652ed"),
+    "internal/localexecutor/registry/sqlite_preflight_unknown_test.go": (None, "0d8da9775e5296d04f8ee0452726c7f935c1abbf"),
+    "internal/localexecutor/registry/sqlite_read_transaction_test.go": (None, "f8c9227189aafe98c0b740695ee71a85e605e3a3"),
+}
+SPLIT_NEW_TESTS = {p for p, (before, _) in SPLIT_TEST_BLOBS.items() if before is None}
+SPLIT_OLD_TESTS = set(SPLIT_TEST_BLOBS) - SPLIT_NEW_TESTS
+
+
+def verify_split_successor(compare):
+    checkout = compare("rev-list", "--parents", "-n", "1", "HEAD").split()
+    assert len(checkout) in (2, 3), "unexpected source split checkout ancestry"
+    assert checkout[1] == SPLIT_BASE, "wrong source split base parent"
+    topic = checkout[0] if len(checkout) == 2 else checkout[2]
+    assert compare("rev-list", "--parents", "-n", "1", topic).split() == [
+        topic, SPLIT_BASE
+    ], "source split topic is not a direct child"
+    assert compare("rev-list", "--parents", "-n", "1", SPLIT_BASE).split() == [
+        SPLIT_BASE, *SPLIT_BASE_PARENTS
+    ], "source split fixed base ancestry differs"
+    assert compare("rev-parse", SPLIT_BASE + "^{tree}").strip() == SPLIT_BASE_TREE, "source split base tree differs"
+    assert compare("rev-parse", topic + "^{tree}").strip() == compare("rev-parse", "HEAD^{tree}").strip(), "source split checkout tree differs"
+
+    def fixed_base_compare(*args):
+        return compare(*(SPLIT_BASE if a == "HEAD" else SPLIT_BASE + "^{tree}" if a == "HEAD^{tree}" else a for a in args))
+
+    verify_pair_successor(fixed_base_compare)
+    expected = ["A\t" + p for p in SPLIT_NEW_TESTS] + ["M\t" + p for p in SPLIT_OLD_TESTS | set(GUARD_CHILD_PATHS)]
+    delta = compare("diff", "--name-status", "--no-renames", SPLIT_BASE, topic, "--").splitlines()
+    assert sorted(delta) == sorted(expected), "source split candidate delta differs from reviewed scope"
+    for path, (before, after) in SPLIT_TEST_BLOBS.items():
+        if before is None:
+            assert not compare("ls-tree", "--full-tree", SPLIT_BASE, "--", path).strip(), "split test destination was not new"
+        else:
+            _exact_blob(compare, SPLIT_BASE, path, before)
+            _exact_blob(compare, BASELINE, path, before)
+        _exact_blob(compare, topic, path, after)
+        _exact_blob(compare, "HEAD", path, after)
+    for path in GUARD_CHILD_PATHS:
+        for ref in (SPLIT_BASE, topic, "HEAD"):
+            line = compare("ls-tree", "--full-tree", ref, "--", path).strip()
+            assert line.startswith("100644 blob ") and line.endswith("\t" + path), "source split CI mode/type changed"
+            blob = line[len("100644 blob "):].split("\t", 1)[0]
+            assert len(blob) == 40 and all(ch in "0123456789abcdef" for ch in blob), "source split CI blob invalid"
+
+
+def verify_split_manifest(manifest, old):
+    assert set(manifest) == set(old) == {"schema", "baseline", "new", "patches"}, "source split manifest shape changed"
+    assert manifest["schema"] == old["schema"] and manifest["baseline"] == old["baseline"], "source split historical manifest identity changed"
+    new, old_new = manifest["new"], old["new"]
+    changed_ci_new = set(GUARD_CHILD_PATHS) - {MANIFEST}
+    assert set(new) == set(old_new) | SPLIT_NEW_TESTS, "source split added path inventory differs"
+    for path, value in old_new.items():
+        if path not in changed_ci_new:
+            assert new[path] == value, "source split changed a prior source digest"
+    patches, old_patches = manifest["patches"], old["patches"]
+    assert set(patches) == set(old_patches) | SPLIT_OLD_TESTS, "source split modified path inventory differs"
+    for path, prior in old_patches.items():
+        assert patches[path] == prior, "source split changed a prior exact patch"
+
 def verify_owned_paths(compare, changed, owned):
     # The base-owned files must never enter the IU manifest to bypass ancestry.
     assert owned.isdisjoint(STPORT_BLOBS), "ST-PORT belongs to the independently reviewed base"
     assert set(changed) == owned | set(STPORT_BLOBS), "IU changed paths differ from exact reviewed manifest plus ST-PORT"
-    if set(PAIR_PRODUCT_BLOBS).intersection(owned):
+    if set(SPLIT_TEST_BLOBS).intersection(owned):
+        assert set(SPLIT_TEST_BLOBS).issubset(owned), "incomplete source split inventory"
+        verify_split_successor(compare)
+    elif set(PAIR_PRODUCT_BLOBS).intersection(owned):
         assert set(PAIR_PRODUCT_BLOBS).issubset(owned), "WS4-06 incomplete product inventory"
         verify_pair_successor(compare)
     else:
@@ -183,7 +253,12 @@ def main():
     patches = manifest["patches"]
     assert not set(new).intersection(patches), "ambiguous IU ownership"
     assert MANIFEST not in new and MANIFEST not in patches, "manifest must not describe itself"
-    if set(PAIR_PRODUCT_BLOBS).intersection(new):
+    if SPLIT_NEW_TESTS.intersection(new) or SPLIT_OLD_TESTS.intersection(patches):
+        old = json.loads(git("show", SPLIT_BASE + ":" + MANIFEST))
+        historical = json.loads(git("show", PAIR_BASE + ":" + MANIFEST))
+        verify_pair_manifest(old, historical)
+        verify_split_manifest(manifest, old)
+    elif set(PAIR_PRODUCT_BLOBS).intersection(new):
         old = json.loads(git("show", PAIR_BASE + ":" + MANIFEST))
         verify_pair_manifest(manifest, old)
     owned = set(new) | set(patches) | {MANIFEST}
