@@ -65,9 +65,47 @@ def verify_tidy_lineage(compare):
     assert sorted(delta) == sorted("M\t" + p for p in TIDY_PATHS), "tidy scope differs"
 
 
+CAPTURE_BASE = "f393cd150ae00e2a727f510fcd9cdb26e67acec6"
+CAPTURE_TREE = "58739aeaa1ca0b9ad4860d553d357a5373e1fa24"
+CAPTURE_PARENTS = (TIDY_MERGE_BASE, "0d057bc30ccdac9c0dd490a434d5d853722acd8d")
+CAPTURE_NEW = {
+    "internal/releasecapture/file_linux.go",
+    "internal/releasecapture/file_other.go",
+    "internal/releasecapture/producer_linux_test.go",
+    "internal/releasecapture/producer.go",
+    "internal/releasecapture/projection.go",
+    "scripts/ci/ws6-02-required-tests.txt",
+    "tools/capture-v3-release-requirements/main_linux_test.go",
+    "tools/capture-v3-release-requirements/main.go",
+}
+CAPTURE_CI = (TIDY_PATHS - {"go.sum"}) | {".github/workflows/v3-dev-ci.yml"}
+
+
+def verify_capture_lineage(compare):
+    history = ("git", "rev-list", "--parents", "-n", "1")
+    checkout = compare(*history, "HEAD").split()
+    assert len(checkout) in (2, 3) and checkout[1] == CAPTURE_BASE, "capture checkout ancestry differs"
+    topic = checkout[-1] if len(checkout) == 3 else checkout[0]
+    assert compare(*history, topic).split() == [topic, CAPTURE_BASE], "capture topic is not direct child"
+    assert compare(*history, CAPTURE_BASE).split() == [CAPTURE_BASE, *CAPTURE_PARENTS], "capture fixed ancestry differs"
+    assert compare("git", "rev-parse", CAPTURE_BASE + "^{tree}").strip() == CAPTURE_TREE, "capture fixed tree differs"
+    assert compare("git", "rev-parse", topic + "^{tree}").strip() == compare("git", "rev-parse", "HEAD^{tree}").strip(), "capture checkout tree differs"
+    delta = compare("git", "diff", "--name-status", "--no-renames", CAPTURE_BASE, topic, "--").splitlines()
+    assert sorted(delta) == sorted(["A\t" + p for p in CAPTURE_NEW] + ["M\t" + p for p in CAPTURE_CI]), "capture scope differs"
+
+    def fixed_compare(*args):
+        return compare(*(CAPTURE_BASE if a == "HEAD" else CAPTURE_BASE + "^{tree}" if a == "HEAD^{tree}" else a for a in args))
+
+    verify_tidy_lineage(fixed_compare)
+
+
 def restore_reviewed_checksum_state(baseline, current):
     assert baseline == TIDY_BASELINE, "unexpected checksum historical baseline"
-    verify_tidy_lineage(command)
+    checkout = command("git", "rev-list", "--parents", "-n", "1", "HEAD").split()
+    if len(checkout) in (2, 3) and checkout[1] == CAPTURE_BASE:
+        verify_capture_lineage(command)
+    else:
+        verify_tidy_lineage(command)
     old = command("git", "show", TIDY_BASE + ":go.sum").encode("utf-8")
     assert pathlib.Path("go.mod").read_bytes() == command("git", "show", TIDY_BASE + ":go.mod").encode("utf-8"), "tidy go.mod changed"
     return verify_exact_prune(old, current, TIDY_REMOVED, TIDY_BEFORE_SHA, TIDY_AFTER_SHA)

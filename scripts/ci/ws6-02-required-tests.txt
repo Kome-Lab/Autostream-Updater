@@ -1,0 +1,9 @@
+# IU-WS6-02 bounded read-only producer and CLI roots (not existing evaluator tests).
+github.com/Kome-Lab/Autostream-Updater/internal/releasecapture TestWS602CaptureActualProjectionTuple
+github.com/Kome-Lab/Autostream-Updater/internal/releasecapture TestWS602CaptureMissingAndPostBusiness
+github.com/Kome-Lab/Autostream-Updater/internal/releasecapture TestWS602CaptureFrameBindingRefused
+github.com/Kome-Lab/Autostream-Updater/internal/releasecapture TestWS602CaptureObservationChangeAndUnknown
+github.com/Kome-Lab/Autostream-Updater/internal/releasecapture TestWS602CaptureHistoricalCurrentSeparation
+github.com/Kome-Lab/Autostream-Updater/internal/releasecapture TestWS602CaptureFileBoundary
+github.com/Kome-Lab/Autostream-Updater/tools/capture-v3-release-requirements TestWS602CaptureCLIActualProjection
+github.com/Kome-Lab/Autostream-Updater/tools/capture-v3-release-requirements TestWS602CaptureCLIExplicitInputs
