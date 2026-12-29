@@ -180,6 +180,82 @@ jobs:
           path: ${{ runner.temp }}/ws406-pair-validation.json
           if-no-files-found: error
           retention-days: 14
+      - name: Require exact WS6-02 capture named execution and CLI build
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -B - "$RUNNER_TEMP/v3-tests.json" <<'PY' | tee "$RUNNER_TEMP/ws602-capture-validation.json"
+          import hashlib
+          import importlib.util
+          import json
+          import pathlib
+          import sys
+          spec = importlib.util.spec_from_file_location("ws605", "scripts/ci/ws6-05-json-evidence.py")
+          verifier = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(verifier)
+          module = "github.com/Kome-Lab/Autostream-Updater/"
+          counts = {module + "internal/releasecapture": 6, module + "tools/capture-v3-release-requirements": 2}
+          required = {package: set() for package in counts}
+          inventory = pathlib.Path("scripts/ci/ws6-02-required-tests.txt").read_bytes()
+          for line in inventory.decode("utf-8").splitlines():
+              line = line.strip()
+              if not line or line.startswith("#"):
+                  continue
+              package, name = line.split()
+              assert package in required and name.startswith("TestWS602Capture") and name not in required[package]
+              required[package].add(name)
+          assert {package: len(names) for package, names in required.items()} == counts
+          data = pathlib.Path(sys.argv[1]).read_bytes()
+          actual = verifier.verify(required, data.splitlines())
+          assert actual == {package: sorted(names) for package, names in required.items()}
+          print(json.dumps({"scope": "WS6-02 synthetic read-only capture only", "source_json_sha256": hashlib.sha256(data).hexdigest(), "source_json_bytes": len(data), "inventory_sha256": hashlib.sha256(inventory).hexdigest(), "named_run_pass_each_once": 8, "package_start_pass_each_once": 2, "skip_fail": 0, "packages": actual, "result": "PASS"}, sort_keys=True))
+          PY
+          checkout_root="$(git rev-parse --show-toplevel)"
+          checkout_root="$(realpath -e -- "$checkout_root")"
+          temp_root="$(realpath -e -- "${RUNNER_TEMP:?}")"
+          [[ -d "$temp_root" && -O "$temp_root" ]]
+          case "$temp_root/" in "$checkout_root/"*) exit 1 ;; esac
+          git diff --exit-code HEAD --
+          checkout_state="$(git status --porcelain=v1 --untracked-files=all --ignored=matching)"
+          [[ ! -e "$checkout_root/capture-v3-release-requirements" && ! -L "$checkout_root/capture-v3-release-requirements" ]]
+          build_dir="$(mktemp -d -- "$temp_root/ws602-capture.${GITHUB_RUN_ID:?}.${GITHUB_RUN_ATTEMPT:?}.XXXXXXXX")"
+          build_binary="$build_dir/capture-v3-release-requirements"
+          cleanup_ws602() {
+            result=$?
+            trap - EXIT
+            if ! [[ "$(dirname -- "$build_dir")" == "$temp_root" && -d "$build_dir" && ! -L "$build_dir" && -O "$build_dir" ]]; then
+              result=1
+            else
+              rm -f -- "$build_binary" || result=1
+              rmdir -- "$build_dir" || result=1
+            fi
+            if [[ -e "$build_dir" || -L "$build_dir" ]]; then result=1; fi
+            if ! final_state="$(git status --porcelain=v1 --untracked-files=all --ignored=matching)"; then
+              result=1
+            elif [[ "$final_state" != "$checkout_state" ]]; then
+              result=1
+            fi
+            if [[ -e "$checkout_root/capture-v3-release-requirements" || -L "$checkout_root/capture-v3-release-requirements" ]]; then result=1; fi
+            if ! git diff --exit-code HEAD --; then result=1; fi
+            if [[ "$result" -eq 0 ]]; then printf 'WS602 CLI build cleanup and checkout preservation: PASS\n'; fi
+            exit "$result"
+          }
+          trap cleanup_ws602 EXIT
+          test "$(dirname -- "$build_dir")" = "$temp_root"
+          [[ -d "$build_dir" && ! -L "$build_dir" && -O "$build_dir" ]]
+          [[ ! -e "$build_binary" && ! -L "$build_binary" ]]
+          go build -p 1 -o "$build_binary" ./tools/capture-v3-release-requirements
+          [[ -f "$build_binary" && ! -L "$build_binary" && -x "$build_binary" && -O "$build_binary" ]]
+          go version -m "$build_binary"
+          sha256sum -- "$build_binary"
+          git diff --exit-code -- go.mod go.sum
+      - name: Preserve WS6-02 exact original-stream validation
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: iu-ws602-capture-validation-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ws602-capture-validation.json
+          if-no-files-found: error
+          retention-days: 14
       - name: Preserve original v3 JSON and WS6-05 evidence
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

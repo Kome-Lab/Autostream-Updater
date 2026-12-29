@@ -298,11 +298,78 @@ def verify_tidy_manifest(manifest, old):
     assert candidate["edits"][:-1] == prior["edits"] and len(candidate["edits"]) == len(prior["edits"]) + 1, "tidy checksum patch is not one exact removal"
     assert candidate["edits"][-1]["old"] and candidate["edits"][-1]["new"] == "", "tidy checksum edit is not deletion"
 
-def verify_owned_paths(compare, changed, owned, tidy=False):
+CAPTURE_BASE = "f393cd150ae00e2a727f510fcd9cdb26e67acec6"
+CAPTURE_TREE = "58739aeaa1ca0b9ad4860d553d357a5373e1fa24"
+CAPTURE_BASE_PARENTS = (SPLIT_BASE, "0d057bc30ccdac9c0dd490a434d5d853722acd8d")
+CAPTURE_BLOBS = {
+    "internal/releasecapture/file_linux.go": "f4aa8ff59ddecf929649f303ec43a448e0545dfa",
+    "internal/releasecapture/file_other.go": "5687167d4de93fb5af3a227984a35d74d0cae60e",
+    "internal/releasecapture/producer_linux_test.go": "d82da5393e35e3095a5adc242c0e13193d804895",
+    "internal/releasecapture/producer.go": "23111733cce1ab0f7941da44c269c8fadc623656",
+    "internal/releasecapture/projection.go": "f241f04237ae74e1b2cb5ce760019abbfeb10017",
+    "scripts/ci/ws6-02-required-tests.txt": "c9eb264d0352b2a31c2c29aee11aebc3cafb1b46",
+    "tools/capture-v3-release-requirements/main_linux_test.go": "6d6ba8ff1de91d328b8b40bc7d9727600cb792c4",
+    "tools/capture-v3-release-requirements/main.go": "f27d9bb26bbd1f3a490262b9ebbff161c0339831",
+}
+CAPTURE_CI = TIDY_CI | {PAIR_WORKFLOW}
+
+
+def verify_capture_successor(compare):
+    history = ("rev-list", "--parents", "-n", "1")
+    checkout = compare(*history, "HEAD").split()
+    assert len(checkout) in (2, 3) and checkout[1] == CAPTURE_BASE, "capture checkout base differs"
+    topic = checkout[-1] if len(checkout) == 3 else checkout[0]
+    assert compare(*history, topic).split() == [topic, CAPTURE_BASE], "capture topic is not direct child"
+    assert compare(*history, CAPTURE_BASE).split() == [CAPTURE_BASE, *CAPTURE_BASE_PARENTS], "capture fixed ancestry differs"
+    assert compare("rev-parse", CAPTURE_BASE + "^{tree}").strip() == CAPTURE_TREE, "capture fixed tree differs"
+    assert compare("rev-parse", topic + "^{tree}").strip() == compare("rev-parse", "HEAD^{tree}").strip(), "capture checkout tree differs"
+
+    def fixed_compare(*args):
+        return compare(*(CAPTURE_BASE if a == "HEAD" else CAPTURE_BASE + "^{tree}" if a == "HEAD^{tree}" else a for a in args))
+
+    verify_tidy_successor(fixed_compare)
+    delta = compare("diff", "--name-status", "--no-renames", CAPTURE_BASE, topic, "--").splitlines()
+    assert sorted(delta) == sorted(["A\t" + p for p in CAPTURE_BLOBS] + ["M\t" + p for p in CAPTURE_CI]), "capture exact scope differs"
+    for path, blob in CAPTURE_BLOBS.items():
+        assert not compare("ls-tree", "--full-tree", CAPTURE_BASE, "--", path).strip(), "capture path already existed"
+        for ref in (topic, "HEAD"):
+            _exact_blob(compare, ref, path, blob)
+    for path in CAPTURE_CI:
+        for ref in (CAPTURE_BASE, topic, "HEAD"):
+            line = compare("ls-tree", "--full-tree", ref, "--", path).strip()
+            assert line.startswith("100644 blob ") and line.endswith("\t" + path), "capture CI mode/type differs"
+            blob = line[len("100644 blob "):].split("\t", 1)[0]
+            assert len(blob) == 40 and all(ch in "0123456789abcdef" for ch in blob), "capture CI blob invalid"
+
+
+def verify_capture_manifest(manifest, old):
+    assert set(manifest) == set(old) == {"schema", "baseline", "new", "patches"}, "capture manifest shape differs"
+    assert manifest["schema"] == old["schema"] and manifest["baseline"] == old["baseline"], "capture baseline differs"
+    new, prior = manifest["new"], old["new"]
+    assert set(new) == set(prior) | set(CAPTURE_BLOBS), "capture additions differ"
+    assert set(CAPTURE_BLOBS).isdisjoint(prior), "capture overlaps prior additions"
+    for path in prior:
+        if path not in CAPTURE_CI - {MANIFEST, PAIR_WORKFLOW}:
+            assert new[path] == prior[path], "capture prior source digest differs"
+    patches, prior_patches = manifest["patches"], old["patches"]
+    assert set(patches) == set(prior_patches), "capture prior patch inventory differs"
+    for path in prior_patches:
+        if path != PAIR_WORKFLOW:
+            assert patches[path] == prior_patches[path], "capture prior exact patch differs"
+    before, after = prior_patches[PAIR_WORKFLOW], patches[PAIR_WORKFLOW]
+    assert set(after) == set(before) and after["before_sha256"] == before["before_sha256"], "capture workflow preimage differs"
+    assert after["edits"][:-1] == before["edits"] and len(after["edits"]) == len(before["edits"]) + 1, "capture workflow existing edits changed"
+    anchor = "      - name: Preserve original v3 JSON and WS6-05 evidence\n"
+    assert after["edits"][-1]["old"] == anchor and after["edits"][-1]["new"].endswith(anchor), "capture workflow append differs"
+
+def verify_owned_paths(compare, changed, owned, tidy=False, capture=False):
     # The base-owned files must never enter the IU manifest to bypass ancestry.
     assert owned.isdisjoint(STPORT_BLOBS), "ST-PORT belongs to the independently reviewed base"
     assert set(changed) == owned | set(STPORT_BLOBS), "IU changed paths differ from exact reviewed manifest plus ST-PORT"
-    if tidy:
+    if capture:
+        assert set(CAPTURE_BLOBS).issubset(owned), "capture incomplete inventory"
+        verify_capture_successor(compare)
+    elif tidy:
         assert set(SPLIT_TEST_BLOBS).issubset(owned), "incomplete tidy split inventory"
         verify_tidy_successor(compare)
     elif set(SPLIT_TEST_BLOBS).intersection(owned):
@@ -325,7 +392,17 @@ def main():
     assert not set(new).intersection(patches), "ambiguous IU ownership"
     assert MANIFEST not in new and MANIFEST not in patches, "manifest must not describe itself"
     tidy = patches.get(TIDY_SUM, {}).get("after_sha256") == TIDY_SUM_SHA
-    if tidy:
+    capture = bool(set(CAPTURE_BLOBS).intersection(new))
+    if capture:
+        prior = json.loads(git("show", TIDY_BASE + ":" + MANIFEST))
+        old = json.loads(git("show", SPLIT_BASE + ":" + MANIFEST))
+        historical = json.loads(git("show", PAIR_BASE + ":" + MANIFEST))
+        fixed = json.loads(git("show", CAPTURE_BASE + ":" + MANIFEST))
+        verify_pair_manifest(old, historical)
+        verify_split_manifest(prior, old)
+        verify_tidy_manifest(fixed, prior)
+        verify_capture_manifest(manifest, fixed)
+    elif tidy:
         prior = json.loads(git("show", TIDY_BASE + ":" + MANIFEST))
         old = json.loads(git("show", SPLIT_BASE + ":" + MANIFEST))
         historical = json.loads(git("show", PAIR_BASE + ":" + MANIFEST))
@@ -357,7 +434,7 @@ def main():
         assert status in {"A", "M"}, "IU removed or renamed preserved source: " + path
         assert not (path.endswith(".sql") and status != "A"), "IU changed an existing Migration: " + path
         changed[path] = status
-    verify_owned_paths(git, changed, owned, tidy=tidy)
+    verify_owned_paths(git, changed, owned, tidy=tidy, capture=capture)
     for path, expected in new.items():
         assert changed[path] == "A", "existing source reclassified as new: " + path
         assert digest(pathlib.Path(path).read_bytes()) == expected, "IU new source digest differs: " + path

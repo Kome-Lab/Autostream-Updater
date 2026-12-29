@@ -407,3 +407,91 @@ class MergeBoundary(unittest.TestCase):
                 bad = copy.deepcopy(candidate)
                 edit(bad)
                 guard.verify_tidy_manifest(bad, old)
+
+    def fixture_capture(self, merged):
+        prior = guard.CAPTURE_BASE
+        q, x, tree = "a" * 40, "b" * 40, "c" * 40
+        old = self.fixture_tidy(True)
+
+        def remap(s):
+            return s.replace("d" * 40, guard.CAPTURE_BASE_PARENTS[1]).replace("e" * 40, prior).replace("f" * 40, guard.CAPTURE_TREE)
+
+        records = {
+            tuple(prior if k == "HEAD" else prior + "^{tree}" if k == "HEAD^{tree}" else remap(k) for k in key): remap(value)
+            for key, value in old.items()
+        }
+        history = ("rev-list", "--parents", "-n", "1")
+        records[history + ("HEAD",)] = f"{x} {prior} {q}" if merged else f"{q} {prior}"
+        records[history + (q,)] = f"{q} {prior}"
+        records["rev-parse", q + "^{tree}"] = tree
+        records["rev-parse", "HEAD^{tree}"] = tree
+        records["diff", "--name-status", "--no-renames", prior, q, "--"] = "\n".join(
+            ["A\t" + p for p in guard.CAPTURE_BLOBS] + ["M\t" + p for p in guard.CAPTURE_CI]
+        )
+        for path, sha in guard.CAPTURE_BLOBS.items():
+            records["ls-tree", "--full-tree", prior, "--", path] = ""
+            for ref in (q, "HEAD"):
+                records["ls-tree", "--full-tree", ref, "--", path] = f"100644 blob {sha}\t{path}"
+        for path in guard.CAPTURE_CI:
+            for ref in (prior, q, "HEAD"):
+                records["ls-tree", "--full-tree", ref, "--", path] = f"100644 blob {'9' * 40}\t{path}"
+        return records
+
+    def test_capture_exact_successor_and_merge(self):
+        for merged in (False, True):
+            with self.subTest(merged=merged):
+                records = self.fixture_capture(merged)
+                guard.verify_capture_successor(lambda *args: records[args])
+                self.module_pin().verify_capture_lineage(lambda *args: records[args[1:]])
+
+    def test_capture_wrong_lineage_scope_or_blob_refused(self):
+        records = self.fixture_capture(True)
+        prior, q, x, wrong = guard.CAPTURE_BASE, "a" * 40, "b" * 40, "1" * 40
+        history = ("rev-list", "--parents", "-n", "1")
+        diff = ("diff", "--name-status", "--no-renames", prior, q, "--")
+        cases = (
+            ("merge_reversed", history + ("HEAD",), f"{x} {q} {prior}"),
+            ("topic_wrong_parent", history + (q,), f"{q} {wrong}"),
+            ("prior_wrong_tree", ("rev-parse", prior + "^{tree}"), wrong),
+            ("checkout_wrong_tree", ("rev-parse", "HEAD^{tree}"), wrong),
+            ("extra_path", diff, records[diff] + "\nM\tgo.mod"),
+            ("missing_path", diff, "\n".join(records[diff].splitlines()[1:])),
+        )
+        for label, key, value in cases:
+            with self.subTest(label=label):
+                changed = {**records, key: value}
+                with self.assertRaises(AssertionError):
+                    guard.verify_capture_successor(lambda *args: changed[args])
+                with self.assertRaises(AssertionError):
+                    self.module_pin().verify_capture_lineage(lambda *args: changed[args[1:]])
+        path = sorted(guard.CAPTURE_BLOBS)[0]
+        for ref, mode in ((prior, "100644"), (q, "100644"), ("HEAD", "100755")):
+            with self.subTest(ref=ref), self.assertRaises(AssertionError):
+                changed = {**records, ("ls-tree", "--full-tree", ref, "--", path): f"{mode} blob {wrong}\t{path}"}
+                guard.verify_capture_successor(lambda *args: changed[args])
+
+    def test_capture_manifest_preserves_prior_inventory(self):
+        import copy
+        anchor = "      - name: Preserve original v3 JSON and WS6-05 evidence\n"
+        old = {"schema": 1, "baseline": guard.BASELINE, "new": {
+            p: "old" for p in guard.CAPTURE_CI if p not in {guard.MANIFEST, guard.PAIR_WORKFLOW}
+        } | {"prior.go": "unchanged"}, "patches": {
+            guard.PAIR_WORKFLOW: {"before_sha256": "b", "after_sha256": "a", "edits": [{"old": "x", "new": "y"}]},
+            "prior2.go": {"before_sha256": "b", "after_sha256": "a", "edits": []},
+        }}
+        candidate = copy.deepcopy(old)
+        candidate["new"].update({path: "new" for path in guard.CAPTURE_BLOBS})
+        candidate["patches"][guard.PAIR_WORKFLOW]["edits"].append({"old": anchor, "new": "step\n" + anchor})
+        candidate["patches"][guard.PAIR_WORKFLOW]["after_sha256"] = "new"
+        guard.verify_capture_manifest(candidate, old)
+        for label, edit in (
+            ("old_digest", lambda c: c["new"].__setitem__("prior.go", "changed")),
+            ("extra", lambda c: c["new"].__setitem__("extra.go", "new")),
+            ("prior_patch", lambda c: c["patches"]["prior2.go"].__setitem__("after_sha256", "new")),
+            ("workflow_rewrite", lambda c: c["patches"][guard.PAIR_WORKFLOW]["edits"].__setitem__(0, {"old": "x", "new": "z"})),
+            ("workflow_anchor", lambda c: c["patches"][guard.PAIR_WORKFLOW]["edits"][-1].__setitem__("old", "wrong")),
+        ):
+            with self.subTest(label=label), self.assertRaises(AssertionError):
+                bad = copy.deepcopy(candidate)
+                edit(bad)
+                guard.verify_capture_manifest(bad, old)
