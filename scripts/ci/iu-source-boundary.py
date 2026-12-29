@@ -230,11 +230,82 @@ def verify_split_manifest(manifest, old):
     for path, prior in old_patches.items():
         assert patches[path] == prior, "source split changed a prior exact patch"
 
-def verify_owned_paths(compare, changed, owned):
+
+# Tidy-only follow-up of the exact reviewed source-split topic Q.
+TIDY_BASE = "780abd690ea161367538a48e66a8ae54f6909365"
+TIDY_BASE_TREE = "92a1482c9bc57f2588395cb56f37eca1eba39011"
+TIDY_SUM = "go.sum"
+TIDY_SUM_BEFORE = "25f97cc05f323a20e9c892648ccd1f797b50b486"
+TIDY_SUM_AFTER = "ab6aeaa5f472e8b7fa1b48fd7da7227677569d21"
+TIDY_SUM_SHA = "8d05c87a48b16282a5764a6adbd2c3c13fce4085e7f20afef5bc400c5fb4a88b"
+TIDY_PIN_GUARD = "scripts/ci/iu-module-pin.py"
+TIDY_CI = set(GUARD_CHILD_PATHS) | {TIDY_PIN_GUARD}
+
+
+def verify_tidy_successor(compare):
+    checkout = compare("rev-list", "--parents", "-n", "1", "HEAD").split()
+    assert len(checkout) in (2, 3), "unexpected tidy checkout ancestry"
+    if len(checkout) == 2:
+        assert checkout[1] == TIDY_BASE, "wrong tidy direct parent"
+        topic = checkout[0]
+    else:
+        assert checkout[1] == SPLIT_BASE, "wrong tidy merge base"
+        topic = checkout[2]
+    assert compare("rev-list", "--parents", "-n", "1", topic).split() == [
+        topic, TIDY_BASE
+    ], "tidy candidate is not direct child"
+    assert compare("rev-list", "--parents", "-n", "1", TIDY_BASE).split() == [
+        TIDY_BASE, SPLIT_BASE
+    ], "tidy fixed parent ancestry differs"
+    assert compare("rev-parse", TIDY_BASE + "^{tree}").strip() == TIDY_BASE_TREE, "tidy fixed parent tree differs"
+    assert compare("rev-parse", topic + "^{tree}").strip() == compare("rev-parse", "HEAD^{tree}").strip(), "tidy checkout tree differs"
+
+    def fixed_topic_compare(*args):
+        return compare(*(TIDY_BASE if a == "HEAD" else TIDY_BASE + "^{tree}" if a == "HEAD^{tree}" else a for a in args))
+
+    verify_split_successor(fixed_topic_compare)
+    delta = compare("diff", "--name-status", "--no-renames", TIDY_BASE, topic, "--").splitlines()
+    assert sorted(delta) == sorted("M\t" + p for p in TIDY_CI | {TIDY_SUM}), "tidy candidate delta differs from reviewed scope"
+    _exact_blob(compare, TIDY_BASE, TIDY_SUM, TIDY_SUM_BEFORE)
+    for ref in (topic, "HEAD"):
+        _exact_blob(compare, ref, TIDY_SUM, TIDY_SUM_AFTER)
+        for path, (_, after) in SPLIT_TEST_BLOBS.items():
+            _exact_blob(compare, ref, path, after)
+    for path in TIDY_CI:
+        for ref in (TIDY_BASE, topic, "HEAD"):
+            line = compare("ls-tree", "--full-tree", ref, "--", path).strip()
+            assert line.startswith("100644 blob ") and line.endswith("\t" + path), "tidy CI mode/type changed"
+            blob = line[len("100644 blob "):].split("\t", 1)[0]
+            assert len(blob) == 40 and all(ch in "0123456789abcdef" for ch in blob), "tidy CI blob invalid"
+
+
+def verify_tidy_manifest(manifest, old):
+    assert set(manifest) == set(old) == {"schema", "baseline", "new", "patches"}, "tidy manifest shape changed"
+    assert manifest["schema"] == old["schema"] and manifest["baseline"] == old["baseline"], "tidy historical manifest identity changed"
+    new, old_new = manifest["new"], old["new"]
+    assert set(new) == set(old_new), "tidy new inventory changed"
+    for path, value in old_new.items():
+        if path not in TIDY_CI - {MANIFEST}:
+            assert new[path] == value, "tidy prior source digest changed"
+    patches, old_patches = manifest["patches"], old["patches"]
+    assert set(patches) == set(old_patches), "tidy patch inventory changed"
+    for path, prior in old_patches.items():
+        if path != TIDY_SUM:
+            assert patches[path] == prior, "tidy prior exact patch changed"
+    prior, candidate = old_patches[TIDY_SUM], patches[TIDY_SUM]
+    assert set(candidate) == set(prior) and candidate["before_sha256"] == prior["before_sha256"], "tidy checksum preimage changed"
+    assert candidate["after_sha256"] == TIDY_SUM_SHA, "tidy checksum digest differs"
+    assert candidate["edits"][:-1] == prior["edits"] and len(candidate["edits"]) == len(prior["edits"]) + 1, "tidy checksum patch is not one exact removal"
+    assert candidate["edits"][-1]["old"] and candidate["edits"][-1]["new"] == "", "tidy checksum edit is not deletion"
+
+def verify_owned_paths(compare, changed, owned, tidy=False):
     # The base-owned files must never enter the IU manifest to bypass ancestry.
     assert owned.isdisjoint(STPORT_BLOBS), "ST-PORT belongs to the independently reviewed base"
     assert set(changed) == owned | set(STPORT_BLOBS), "IU changed paths differ from exact reviewed manifest plus ST-PORT"
-    if set(SPLIT_TEST_BLOBS).intersection(owned):
+    if tidy:
+        assert set(SPLIT_TEST_BLOBS).issubset(owned), "incomplete tidy split inventory"
+        verify_tidy_successor(compare)
+    elif set(SPLIT_TEST_BLOBS).intersection(owned):
         assert set(SPLIT_TEST_BLOBS).issubset(owned), "incomplete source split inventory"
         verify_split_successor(compare)
     elif set(PAIR_PRODUCT_BLOBS).intersection(owned):
@@ -253,7 +324,15 @@ def main():
     patches = manifest["patches"]
     assert not set(new).intersection(patches), "ambiguous IU ownership"
     assert MANIFEST not in new and MANIFEST not in patches, "manifest must not describe itself"
-    if SPLIT_NEW_TESTS.intersection(new) or SPLIT_OLD_TESTS.intersection(patches):
+    tidy = patches.get(TIDY_SUM, {}).get("after_sha256") == TIDY_SUM_SHA
+    if tidy:
+        prior = json.loads(git("show", TIDY_BASE + ":" + MANIFEST))
+        old = json.loads(git("show", SPLIT_BASE + ":" + MANIFEST))
+        historical = json.loads(git("show", PAIR_BASE + ":" + MANIFEST))
+        verify_pair_manifest(old, historical)
+        verify_split_manifest(prior, old)
+        verify_tidy_manifest(manifest, prior)
+    elif SPLIT_NEW_TESTS.intersection(new) or SPLIT_OLD_TESTS.intersection(patches):
         old = json.loads(git("show", SPLIT_BASE + ":" + MANIFEST))
         historical = json.loads(git("show", PAIR_BASE + ":" + MANIFEST))
         verify_pair_manifest(old, historical)
@@ -278,7 +357,7 @@ def main():
         assert status in {"A", "M"}, "IU removed or renamed preserved source: " + path
         assert not (path.endswith(".sql") and status != "A"), "IU changed an existing Migration: " + path
         changed[path] = status
-    verify_owned_paths(git, changed, owned)
+    verify_owned_paths(git, changed, owned, tidy=tidy)
     for path, expected in new.items():
         assert changed[path] == "A", "existing source reclassified as new: " + path
         assert digest(pathlib.Path(path).read_bytes()) == expected, "IU new source digest differs: " + path
