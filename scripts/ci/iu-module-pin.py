@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Permit only the reviewed independent lifecycle module dependency addition."""
 import argparse
+import hashlib
 import json
 import os
 import pathlib
@@ -13,6 +14,63 @@ COMMIT = "d32ea3514b1c1010391caae0348b0ff9e751f447"
 ZIP_SUM = "h1:HfswOPIR7VcFoko8a5LL0YqtRP1UGc6wfuFyggBOIXo="
 MOD_SUM = "h1:4mdtG844J5jWEQgB78LBHQEjzbhK+qc0ACLS7+Vlmzw="
 
+
+
+# Exact reviewed successor of the source-limit repair; never general checksum pruning.
+TIDY_BASELINE = "cdc106ab795623e41e2fe42a73c598c782e5c8de"
+TIDY_BASE = "780abd690ea161367538a48e66a8ae54f6909365"
+TIDY_BASE_TREE = "92a1482c9bc57f2588395cb56f37eca1eba39011"
+TIDY_MERGE_BASE = "1a08c81ecc6a0a0364254a146e0bbf3d1b3f4071"
+TIDY_BEFORE_SHA = "66ce5677bbd695794343bb6fd99190c6521d8bff76f828f5fbcf5a7ab90115a8"
+TIDY_AFTER_SHA = "8d05c87a48b16282a5764a6adbd2c3c13fce4085e7f20afef5bc400c5fb4a88b"
+TIDY_REMOVED = (
+    "github.com/Kome-Lab/Autostream-Contracts/v3evidence v0.0.0-20261112114129-c53da46de667 h1:474ljZEM27M6vK9LrSgoiUWpx4eyjt/1GbJld1Zt60Y=\n"
+    "github.com/Kome-Lab/Autostream-Contracts/v3evidence v0.0.0-20261112114129-c53da46de667/go.mod h1:5qiLRYYDPqmluMD9xBGaY2pLzpzkwZROO7aHhwWeN4w=\n"
+    "github.com/Kome-Lab/Autostream-Contracts/v3evidence v0.0.0-20261113091349-790be850e98c h1:mPjZcr5gQpu7xU4fUrW8Kb388WssEQE00ksmnTKyZQQ=\n"
+    "github.com/Kome-Lab/Autostream-Contracts/v3evidence v0.0.0-20261113091349-790be850e98c/go.mod h1:5qiLRYYDPqmluMD9xBGaY2pLzpzkwZROO7aHhwWeN4w=\n"
+).encode("ascii")
+TIDY_PATHS = {
+    "go.sum", "scripts/ci/iu-module-pin.py", "scripts/ci/iu-source-boundary.py",
+    "scripts/ci/test_iu_merge_boundary.py", "scripts/ci/iu-source-patches.json",
+}
+
+
+def verify_exact_prune(before, after, removed, before_sha, after_sha):
+    assert hashlib.sha256(before).hexdigest() == before_sha, "fixed prior checksum bytes differ"
+    assert removed and before.count(removed) == 1, "exact obsolete checksum span differs"
+    index = before.index(removed)
+    assert index == 0 or before[index - 1:index] == b"\n", "checksum removal not at line boundary"
+    assert removed.endswith(b"\n"), "checksum removal lacks complete lines"
+    assert hashlib.sha256(after).hexdigest() == after_sha, "fixed pruned checksum bytes differ"
+    assert before[:index] + before[index + len(removed):] == after, "nonexact checksum pruning"
+    assert after[:index] + removed + after[index:] == before, "checksum inverse differs"
+    return before
+
+
+def verify_tidy_lineage(compare):
+    history = ("git", "rev-list", "--parents", "-n", "1")
+    checkout = compare(*history, "HEAD").split()
+    assert len(checkout) in (2, 3), "invalid tidy checkout ancestry"
+    if len(checkout) == 2:
+        assert checkout[1] == TIDY_BASE, "tidy topic parent differs"
+        topic = checkout[0]
+    else:
+        assert checkout[1] == TIDY_MERGE_BASE, "tidy merge base differs"
+        topic = checkout[2]
+    assert compare(*history, topic).split() == [topic, TIDY_BASE], "tidy topic is not direct child"
+    assert compare(*history, TIDY_BASE).split() == [TIDY_BASE, TIDY_MERGE_BASE], "fixed tidy ancestor differs"
+    assert compare("git", "rev-parse", TIDY_BASE + "^{tree}").strip() == TIDY_BASE_TREE, "fixed tidy ancestor tree differs"
+    assert compare("git", "rev-parse", topic + "^{tree}").strip() == compare("git", "rev-parse", "HEAD^{tree}").strip(), "tidy checkout tree differs"
+    delta = compare("git", "diff", "--name-status", "--no-renames", TIDY_BASE, topic, "--").splitlines()
+    assert sorted(delta) == sorted("M\t" + p for p in TIDY_PATHS), "tidy scope differs"
+
+
+def restore_reviewed_checksum_state(baseline, current):
+    assert baseline == TIDY_BASELINE, "unexpected checksum historical baseline"
+    verify_tidy_lineage(command)
+    old = command("git", "show", TIDY_BASE + ":go.sum").encode("utf-8")
+    assert pathlib.Path("go.mod").read_bytes() == command("git", "show", TIDY_BASE + ":go.mod").encode("utf-8"), "tidy go.mod changed"
+    return verify_exact_prune(old, current, TIDY_REMOVED, TIDY_BEFORE_SHA, TIDY_AFTER_SHA)
 
 def command(*args):
     environment = dict(os.environ, GOWORK="off", GOTOOLCHAIN="local", GOTELEMETRY="off")
@@ -38,8 +96,13 @@ def verify_delta(baseline):
     after["Require"] = [item for item in after["Require"] if item["Path"] != MODULE]
     assert before == after, "existing module/API dependency pin changed"
     old_sums = command("git", "show", baseline + ":go.sum").splitlines()
-    new_sums = pathlib.Path("go.sum").read_text(encoding="utf-8").splitlines()
+    current_sums = pathlib.Path("go.sum").read_bytes()
+    new_sums = current_sums.decode("utf-8").splitlines()
     expected = [f"{MODULE} {VERSION} {ZIP_SUM}", f"{MODULE} {VERSION}/go.mod {MOD_SUM}"]
+    # Restore only the exact reviewed four-line inverse, then apply the original checks below.
+    if [line for line in new_sums if line not in expected] != old_sums:
+        restored = restore_reviewed_checksum_state(baseline, current_sums)
+        new_sums = restored.decode("utf-8").splitlines()
     assert all(new_sums.count(line) == 1 for line in expected), "lifecycle checksums changed or missing"
     assert [line for line in new_sums if line not in expected] == old_sums, "existing go.sum pin changed"
 

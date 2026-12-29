@@ -200,3 +200,210 @@ class MergeBoundary(unittest.TestCase):
                 bad = copy.deepcopy(candidate)
                 edit(bad)
                 guard.verify_pair_manifest(bad, old)
+
+    def fixture_split(self, merged):
+        old = self.fixture_pair(True)
+        m = guard.SPLIT_BASE
+        q, x, tree = "a" * 40, "b" * 40, "c" * 40
+
+        def remap(s):
+            return s.replace("5" * 40, guard.SPLIT_BASE_PARENTS[1]).replace("6" * 40, m).replace("7" * 40, guard.SPLIT_BASE_TREE)
+
+        records = {
+            tuple(m if k == "HEAD" else m + "^{tree}" if k == "HEAD^{tree}" else remap(k) for k in key): remap(value)
+            for key, value in old.items()
+        }
+        history = ("rev-list", "--parents", "-n", "1")
+        records[history + ("HEAD",)] = f"{x} {m} {q}" if merged else f"{q} {m}"
+        records[history + (q,)] = f"{q} {m}"
+        records["rev-parse", q + "^{tree}"] = tree
+        records["rev-parse", "HEAD^{tree}"] = tree
+        records["diff", "--name-status", "--no-renames", m, q, "--"] = "\n".join(
+            ["A\t" + path for path in guard.SPLIT_NEW_TESTS] +
+            ["M\t" + path for path in guard.SPLIT_OLD_TESTS | set(guard.GUARD_CHILD_PATHS)]
+        )
+        for path, (before, after) in guard.SPLIT_TEST_BLOBS.items():
+            records["ls-tree", "--full-tree", m, "--", path] = f"100644 blob {before}\t{path}" if before else ""
+            if before:
+                records["ls-tree", "--full-tree", guard.BASELINE, "--", path] = f"100644 blob {before}\t{path}"
+            for ref in (q, "HEAD"):
+                records["ls-tree", "--full-tree", ref, "--", path] = f"100644 blob {after}\t{path}"
+        for path in guard.GUARD_CHILD_PATHS:
+            for ref in (m, q, "HEAD"):
+                records["ls-tree", "--full-tree", ref, "--", path] = f"100644 blob {'9' * 40}\t{path}"
+        return records
+
+    def test_source_split_exact_successor_and_merge(self):
+        for merged in (False, True):
+            with self.subTest(merged=merged):
+                records = self.fixture_split(merged)
+                guard.verify_split_successor(lambda *args: records[args])
+
+    def test_source_split_wrong_lineage_scope_or_bytes_refused(self):
+        records = self.fixture_split(True)
+        m, q, x, wrong = guard.SPLIT_BASE, "a" * 40, "b" * 40, "d" * 40
+        history = ("rev-list", "--parents", "-n", "1")
+        diff = ("diff", "--name-status", "--no-renames", m, q, "--")
+        old_path = sorted(guard.SPLIT_OLD_TESTS)[0]
+        new_path = sorted(guard.SPLIT_NEW_TESTS)[0]
+        ci = guard.GUARD_CHILD_PATHS[0]
+        cases = (
+            ("merge_reversed", history + ("HEAD",), f"{x} {q} {m}"),
+            ("topic_wrong_parent", history + (q,), f"{q} {wrong}"),
+            ("base_wrong_tree", ("rev-parse", m + "^{tree}"), wrong),
+            ("checkout_wrong_tree", ("rev-parse", "HEAD^{tree}"), wrong),
+            ("extra_path", diff, records[diff] + "\nM\textra.go"),
+            ("missing_path", diff, "\n".join(records[diff].splitlines()[1:])),
+            ("original_blob", ("ls-tree", "--full-tree", m, "--", old_path), f"100644 blob {wrong}\t{old_path}"),
+            ("historical_blob", ("ls-tree", "--full-tree", guard.BASELINE, "--", old_path), f"100644 blob {wrong}\t{old_path}"),
+            ("destination_exists", ("ls-tree", "--full-tree", m, "--", new_path), f"100644 blob {wrong}\t{new_path}"),
+            ("moved_test_changed", ("ls-tree", "--full-tree", q, "--", new_path), f"100644 blob {wrong}\t{new_path}"),
+            ("retained_test_changed", ("ls-tree", "--full-tree", "HEAD", "--", old_path), f"100644 blob {wrong}\t{old_path}"),
+            ("wrong_ci_mode", ("ls-tree", "--full-tree", q, "--", ci), f"100755 blob {wrong}\t{ci}"),
+        )
+        for label, key, value in cases:
+            with self.subTest(label=label), self.assertRaises(AssertionError):
+                changed = {**records, key: value}
+                guard.verify_split_successor(lambda *args: changed[args])
+
+    def test_source_split_manifest_preserves_all_prior_patches(self):
+        import copy
+        old = {"schema": 1, "baseline": guard.BASELINE, "new": {
+            p: "old" for p in guard.GUARD_CHILD_PATHS if p != guard.MANIFEST
+        } | {"prior.go": "unchanged"}, "patches": {
+            "prior2.go": {"before_sha256": "before", "after_sha256": "after", "edits": [{"old": "x", "new": "y"}]},
+        }}
+        candidate = copy.deepcopy(old)
+        candidate["new"].update({p: "split" for p in guard.SPLIT_NEW_TESTS})
+        candidate["patches"].update({p: {"before_sha256": "from", "after_sha256": "to", "edits": [{"old": "a", "new": "b"}]} for p in guard.SPLIT_OLD_TESTS})
+        guard.verify_split_manifest(candidate, old)
+        for label, edit in (
+            ("prior_digest", lambda c: c["new"].__setitem__("prior.go", "changed")),
+            ("extra_path", lambda c: c["new"].__setitem__("extra.go", "other")),
+            ("missing_new", lambda c: c["new"].pop(next(iter(guard.SPLIT_NEW_TESTS)))),
+            ("missing_patch", lambda c: c["patches"].pop(next(iter(guard.SPLIT_OLD_TESTS)))),
+            ("rewrite_prior_patch", lambda c: c["patches"]["prior2.go"].__setitem__("after_sha256", "wrong")),
+        ):
+            with self.subTest(label=label), self.assertRaises(AssertionError):
+                bad = copy.deepcopy(candidate)
+                edit(bad)
+                guard.verify_split_manifest(bad, old)
+
+    def fixture_tidy(self, merged):
+        old = self.fixture_split(False)
+        prior = guard.TIDY_BASE
+        q, x, tree = "d" * 40, "e" * 40, "f" * 40
+
+        def remap(s):
+            return s.replace("a" * 40, prior).replace("c" * 40, guard.TIDY_BASE_TREE)
+
+        records = {
+            tuple(prior if k == "HEAD" else prior + "^{tree}" if k == "HEAD^{tree}" else remap(k) for k in key): remap(value)
+            for key, value in old.items()
+        }
+        history = ("rev-list", "--parents", "-n", "1")
+        records[history + ("HEAD",)] = f"{x} {guard.SPLIT_BASE} {q}" if merged else f"{q} {prior}"
+        records[history + (q,)] = f"{q} {prior}"
+        records["rev-parse", q + "^{tree}"] = tree
+        records["rev-parse", "HEAD^{tree}"] = tree
+        records["diff", "--name-status", "--no-renames", prior, q, "--"] = "\n".join("M\t" + path for path in guard.TIDY_CI | {guard.TIDY_SUM})
+        records["ls-tree", "--full-tree", prior, "--", guard.TIDY_SUM] = f"100644 blob {guard.TIDY_SUM_BEFORE}\t{guard.TIDY_SUM}"
+        for ref in (q, "HEAD"):
+            records["ls-tree", "--full-tree", ref, "--", guard.TIDY_SUM] = f"100644 blob {guard.TIDY_SUM_AFTER}\t{guard.TIDY_SUM}"
+            for path, (_, after) in guard.SPLIT_TEST_BLOBS.items():
+                records["ls-tree", "--full-tree", ref, "--", path] = f"100644 blob {after}\t{path}"
+        for path in guard.TIDY_CI:
+            for ref in (prior, q, "HEAD"):
+                records["ls-tree", "--full-tree", ref, "--", path] = f"100644 blob {'9' * 40}\t{path}"
+        return records
+
+    def test_tidy_exact_followup_and_merge(self):
+        for merged in (False, True):
+            with self.subTest(merged=merged):
+                records = self.fixture_tidy(merged)
+                guard.verify_tidy_successor(lambda *args: records[args])
+                self.module_pin().verify_tidy_lineage(lambda *args: records[args[1:]])
+
+    def test_tidy_wrong_lineage_scope_or_blob_refused(self):
+        records = self.fixture_tidy(True)
+        prior, q, x, wrong = guard.TIDY_BASE, "d" * 40, "e" * 40, "1" * 40
+        history = ("rev-list", "--parents", "-n", "1")
+        diff = ("diff", "--name-status", "--no-renames", prior, q, "--")
+        cases = (
+            ("merge_reversed", history + ("HEAD",), f"{x} {q} {guard.SPLIT_BASE}"),
+            ("topic_wrong_parent", history + (q,), f"{q} {wrong}"),
+            ("prior_wrong_tree", ("rev-parse", prior + "^{tree}"), wrong),
+            ("checkout_wrong_tree", ("rev-parse", "HEAD^{tree}"), wrong),
+            ("extra_path", diff, records[diff] + "\nM\tgo.mod"),
+            ("missing_path", diff, "\n".join(records[diff].splitlines()[1:])),
+        )
+        for label, key, value in cases:
+            with self.subTest(label=label):
+                changed = {**records, key: value}
+                with self.assertRaises(AssertionError):
+                    guard.verify_tidy_successor(lambda *args: changed[args])
+                with self.assertRaises(AssertionError):
+                    self.module_pin().verify_tidy_lineage(lambda *args: changed[args[1:]])
+        split_path = sorted(guard.SPLIT_TEST_BLOBS)[0]
+        for key, path in (
+            (("ls-tree", "--full-tree", prior, "--", guard.TIDY_SUM), guard.TIDY_SUM),
+            (("ls-tree", "--full-tree", q, "--", guard.TIDY_SUM), guard.TIDY_SUM),
+            (("ls-tree", "--full-tree", "HEAD", "--", split_path), split_path),
+        ):
+            with self.subTest(path=path), self.assertRaises(AssertionError):
+                changed = {**records, key: f"100644 blob {wrong}\t{path}"}
+                guard.verify_tidy_successor(lambda *args: changed[args])
+
+    @staticmethod
+    def module_pin():
+        pin_spec = importlib.util.spec_from_file_location(
+            "iu_module_pin", pathlib.Path(__file__).with_name("iu-module-pin.py")
+        )
+        pin = importlib.util.module_from_spec(pin_spec)
+        pin_spec.loader.exec_module(pin)
+        return pin
+
+    def test_tidy_exact_checksum_inverse_and_negatives(self):
+        import hashlib
+        pin = self.module_pin()
+        obsolete = b"obsolete-a\nobsolete-b\nobsolete-c\nobsolete-d\n"
+        before = b"legacy-current-pin\n" + obsolete + b"current-evidence-pin\nlifecycle-pin\n"
+        after = b"legacy-current-pin\ncurrent-evidence-pin\nlifecycle-pin\n"
+        old_sha = hashlib.sha256(before).hexdigest()
+        new_sha = hashlib.sha256(after).hexdigest()
+        self.assertEqual(pin.verify_exact_prune(before, after, obsolete, old_sha, new_sha), before)
+        for label, bad in (
+            ("partial", before.replace(b"obsolete-a\n", b"")),
+            ("other_deleted", after.replace(b"legacy-current-pin\n", b"")),
+            ("added", after + b"extra-pin\n"),
+            ("current_changed", after.replace(b"current-evidence-pin", b"wrong-pin")),
+            ("reordered", b"current-evidence-pin\nlegacy-current-pin\nlifecycle-pin\n"),
+        ):
+            with self.subTest(label=label), self.assertRaises(AssertionError):
+                pin.verify_exact_prune(before, bad, obsolete, old_sha, new_sha)
+        with self.assertRaises(AssertionError):
+            pin.verify_exact_prune(before + obsolete, after, obsolete, old_sha, new_sha)
+
+    def test_tidy_manifest_preserves_all_other_entries(self):
+        import copy
+        old = {"schema": 1, "baseline": guard.BASELINE, "new": {
+            p: "old" for p in guard.TIDY_CI if p != guard.MANIFEST
+        } | {"prior.go": "unchanged"}, "patches": {
+            guard.TIDY_SUM: {"before_sha256": "before", "after_sha256": "old", "edits": [{"old": "x", "new": "y"}]},
+            "prior2.go": {"before_sha256": "before", "after_sha256": "after", "edits": []},
+        }}
+        candidate = copy.deepcopy(old)
+        candidate["patches"][guard.TIDY_SUM]["after_sha256"] = guard.TIDY_SUM_SHA
+        candidate["patches"][guard.TIDY_SUM]["edits"].append({"old": "z", "new": ""})
+        guard.verify_tidy_manifest(candidate, old)
+        for label, edit in (
+            ("prior_digest", lambda c: c["new"].__setitem__("prior.go", "changed")),
+            ("rewritten_prior_patch", lambda c: c["patches"]["prior2.go"].__setitem__("after_sha256", "wrong")),
+            ("wrong_sum_digest", lambda c: c["patches"][guard.TIDY_SUM].__setitem__("after_sha256", "wrong")),
+            ("rewrite_old_sum_edit", lambda c: c["patches"][guard.TIDY_SUM]["edits"].__setitem__(0, {"old": "x", "new": "z"})),
+            ("addition", lambda c: c["patches"][guard.TIDY_SUM]["edits"][-1].__setitem__("new", "extra")),
+        ):
+            with self.subTest(label=label), self.assertRaises(AssertionError):
+                bad = copy.deepcopy(candidate)
+                edit(bad)
+                guard.verify_tidy_manifest(bad, old)
