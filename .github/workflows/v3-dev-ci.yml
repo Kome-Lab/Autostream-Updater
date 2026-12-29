@@ -134,6 +134,52 @@ jobs:
           go version >> "$RUNNER_TEMP/ws605-v3-checkout.txt"
           printf 'Event: %s\nEvent SHA: %s\nRun ID: %s\nRun attempt: %s\n' "$GITHUB_EVENT_NAME" "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> "$RUNNER_TEMP/ws605-v3-checkout.txt"
           python3 scripts/ci/ws6-05-json-evidence.py scripts/ci/ws6-05-ci-required-tests.txt "$RUNNER_TEMP/v3-tests.json" | tee "$RUNNER_TEMP/ws605-v3-validation.json"
+      - name: Require exact WS4-06 Pair evaluator execution and build
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -B - "$RUNNER_TEMP/v3-tests.json" <<'PY' | tee "$RUNNER_TEMP/ws406-pair-validation.json"
+          import hashlib
+          import importlib.util
+          import json
+          import pathlib
+          import sys
+          spec = importlib.util.spec_from_file_location("ws605", "scripts/ci/ws6-05-json-evidence.py")
+          verifier = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(verifier)
+          package = "github.com/Kome-Lab/Autostream-Updater/internal/hostruntime/v3_self_update"
+          names = {
+              "TestD01NewNewPairLogicalCoherence",
+              "TestD02OldOldPairObservation",
+              "TestD03OldAgentNewExecutor",
+              "TestD04NewAgentOldExecutor",
+              "TestD05ManifestDigestIdentityMismatch",
+              "TestD06AuthorityUnavailable",
+              "TestD07GenerationFenceChanged",
+              "TestD08PreEffectRecordUnavailable",
+              "TestD09EffectOutcomeUnknown",
+              "TestD10MissingProcessObservation",
+              "TestD11StaleWatchdogGeneration",
+              "TestD12HandoffTerminalUnknown",
+              "TestD13TerminalACKLost",
+              "TestD14IndependentReceiptMissing",
+              "TestD15OldSlotOnlyObserved",
+          }
+          assert len(names) == 15
+          data = pathlib.Path(sys.argv[1]).read_bytes()
+          actual = verifier.verify({package: names}, data.splitlines())
+          assert actual == {package: sorted(names)}
+          print(json.dumps({"scope": "WS4-06 logical pair evaluator only", "source_json_sha256": hashlib.sha256(data).hexdigest(), "source_json_bytes": len(data), "named_run_pass_each_once": 15, "package_start_pass_each_once": 1, "skip_fail": 0, "packages": actual, "result": "PASS"}, sort_keys=True))
+          PY
+          go build -p 1 ./internal/hostruntime/v3_self_update
+          git diff --exit-code -- go.mod go.sum
+      - name: Preserve WS4-06 exact original-stream validation
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: iu-ws406-pair-validation-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ws406-pair-validation.json
+          if-no-files-found: error
+          retention-days: 14
       - name: Preserve original v3 JSON and WS6-05 evidence
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

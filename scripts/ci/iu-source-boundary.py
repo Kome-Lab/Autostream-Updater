@@ -45,6 +45,20 @@ STPORT_BLOBS = {
 }
 
 
+# WS4-06 successor: bind one reviewed child of the fixed integrated R07 base.
+PAIR_BASE = "3d0df14f1b01fdc32fa5ad21ee7ea912be718c37"
+PAIR_BASE_TREE = "238233ab7d6524ded9d8aedbd78bc1265b9fcd03"
+PAIR_BASE_PARENTS = (PR_BASE_WITH_STPORT, "1a31666d73c33f1448a9e91a8a82ebe317c5a7c7")
+PAIR_PRODUCT_BLOBS = {
+    "internal/hostruntime/v3_self_update/descriptor.go": "c9945a831adb4876bdbeab1fc886866cc7e7d1fa",
+    "internal/hostruntime/v3_self_update/evaluator_test.go": "c29fe6aa7216d82fa8252d527c03a0b1f4161641",
+    "internal/hostruntime/v3_self_update/evaluator.go": "e12a994cd98924f082e63afedbf5ed0f14555dbb",
+    "internal/hostruntime/v3_self_update/receipt_test.go": "88ee239a535011849447b31af771d76b509d47ee",
+    "internal/hostruntime/v3_self_update/receipt.go": "63a9fd8d2c107af7eb3db30613dbb00edf89ea2f",
+}
+PAIR_WORKFLOW = ".github/workflows/v3-dev-ci.yml"
+PAIR_CI_PATHS = (*GUARD_CHILD_PATHS, PAIR_WORKFLOW)
+
 def _modified_stport(compare, left, right):
     delta = compare("diff", "--name-status", "--no-renames", left, right, "--").splitlines()
     assert sorted(delta) == sorted("M\t" + path for path in STPORT_BLOBS), "ST-PORT delta is not exactly two modified files"
@@ -93,11 +107,71 @@ def verify_reviewed_merge(compare):
             _exact_blob(compare, ref, path, after)
 
 
+def verify_pair_successor(compare):
+    checkout = compare("rev-list", "--parents", "-n", "1", "HEAD").split()
+    assert len(checkout) in (2, 3), "unexpected WS4-06 checkout ancestry"
+    if len(checkout) == 2:
+        assert checkout[1] == PAIR_BASE, "wrong WS4-06 direct parent"
+        topic = checkout[0]
+    else:
+        assert checkout[1] == PAIR_BASE, "wrong WS4-06 first merge parent"
+        topic = checkout[2]
+    assert compare("rev-list", "--parents", "-n", "1", topic).split() == [
+        topic, PAIR_BASE
+    ], "WS4-06 candidate is not a direct child"
+    assert compare("rev-list", "--parents", "-n", "1", PAIR_BASE).split() == [
+        PAIR_BASE, *PAIR_BASE_PARENTS
+    ], "WS4-06 fixed base ancestry differs"
+    assert compare("rev-parse", PAIR_BASE + "^{tree}").strip() == PAIR_BASE_TREE, "WS4-06 fixed base tree differs"
+    assert compare("rev-parse", topic + "^{tree}").strip() == compare("rev-parse", "HEAD^{tree}").strip(), "WS4-06 checkout tree differs"
+    # Re-run the original strict historical verification against the exact M,
+    # not an arbitrary ancestor or a tree-equivalent replacement.
+    def fixed_base_compare(*args):
+        return compare(*(PAIR_BASE if a == "HEAD" else PAIR_BASE + "^{tree}" if a == "HEAD^{tree}" else a for a in args))
+    verify_reviewed_merge(fixed_base_compare)
+    expected = ["A\t" + p for p in PAIR_PRODUCT_BLOBS] + ["M\t" + p for p in PAIR_CI_PATHS]
+    delta = compare("diff", "--name-status", "--no-renames", PAIR_BASE, topic, "--").splitlines()
+    assert sorted(delta) == sorted(expected), "WS4-06 candidate delta differs from reviewed scope"
+    for path, sha in PAIR_PRODUCT_BLOBS.items():
+        assert not compare("ls-tree", "--full-tree", PAIR_BASE, "--", path).strip(), "WS4-06 source was not new"
+        _exact_blob(compare, topic, path, sha)
+        _exact_blob(compare, "HEAD", path, sha)
+    for path in PAIR_CI_PATHS:
+        for ref in (PAIR_BASE, topic, "HEAD"):
+            line = compare("ls-tree", "--full-tree", ref, "--", path).strip()
+            assert line.startswith("100644 blob ") and line.endswith("\t" + path), "WS4-06 CI mode/type changed"
+            blob = line[len("100644 blob "):].split("\t", 1)[0]
+            assert len(blob) == 40 and all(ch in "0123456789abcdef" for ch in blob), "WS4-06 CI blob invalid"
+
+
+def verify_pair_manifest(manifest, old):
+    assert set(manifest) == set(old) == {"schema", "baseline", "new", "patches"}, "WS4-06 manifest shape changed"
+    assert manifest["schema"] == old["schema"] and manifest["baseline"] == old["baseline"], "WS4-06 historical manifest identity changed"
+    new, old_new = manifest["new"], old["new"]
+    changed_ci_new = set(GUARD_CHILD_PATHS) - {MANIFEST}
+    assert set(new) == set(old_new) | set(PAIR_PRODUCT_BLOBS), "WS4-06 manifest additions differ"
+    for path, value in old_new.items():
+        if path not in changed_ci_new:
+            assert new[path] == value, "WS4-06 changed a prior source digest"
+    patches, old_patches = manifest["patches"], old["patches"]
+    assert set(patches) == set(old_patches), "WS4-06 changed historical patch inventory"
+    for path, prior in old_patches.items():
+        if path != PAIR_WORKFLOW:
+            assert patches[path] == prior, "WS4-06 changed a prior patch"
+    prior, candidate = old_patches[PAIR_WORKFLOW], patches[PAIR_WORKFLOW]
+    assert set(candidate) == set(prior) and candidate["before_sha256"] == prior["before_sha256"], "WS4-06 workflow patch baseline changed"
+    assert candidate["edits"][:-1] == prior["edits"] and len(candidate["edits"]) == len(prior["edits"]) + 1, "WS4-06 workflow patch is not one additive edit"
+
+
 def verify_owned_paths(compare, changed, owned):
     # The base-owned files must never enter the IU manifest to bypass ancestry.
     assert owned.isdisjoint(STPORT_BLOBS), "ST-PORT belongs to the independently reviewed base"
     assert set(changed) == owned | set(STPORT_BLOBS), "IU changed paths differ from exact reviewed manifest plus ST-PORT"
-    verify_reviewed_merge(compare)
+    if set(PAIR_PRODUCT_BLOBS).intersection(owned):
+        assert set(PAIR_PRODUCT_BLOBS).issubset(owned), "WS4-06 incomplete product inventory"
+        verify_pair_successor(compare)
+    else:
+        verify_reviewed_merge(compare)
     for path in STPORT_BLOBS:
         assert changed.pop(path) == "M", "invalid ST-PORT classification"
     assert set(changed) == owned, "IU changed paths differ from exact reviewed manifest"
@@ -109,6 +183,9 @@ def main():
     patches = manifest["patches"]
     assert not set(new).intersection(patches), "ambiguous IU ownership"
     assert MANIFEST not in new and MANIFEST not in patches, "manifest must not describe itself"
+    if set(PAIR_PRODUCT_BLOBS).intersection(new):
+        old = json.loads(git("show", PAIR_BASE + ":" + MANIFEST))
+        verify_pair_manifest(manifest, old)
     owned = set(new) | set(patches) | {MANIFEST}
     for path in owned:
         parsed = pathlib.PurePosixPath(path)

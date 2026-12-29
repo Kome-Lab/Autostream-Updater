@@ -114,3 +114,89 @@ class MergeBoundary(unittest.TestCase):
             with self.subTest(label=label):
                 with self.assertRaises(AssertionError):
                     guard.verify_owned_paths(compare, actual.copy(), declared)
+
+    def fixture_pair(self, merged):
+        old = self.fixture(True)
+        c = guard.PAIR_BASE_PARENTS[1]
+        m = guard.PAIR_BASE
+        q, x, tree = "5" * 40, "6" * 40, "7" * 40
+        def remap(s):
+            return s.replace("1" * 40, c).replace("2" * 40, m).replace("3" * 40, guard.PAIR_BASE_TREE)
+        records = {
+            tuple(m if k == "HEAD" else m + "^{tree}" if k == "HEAD^{tree}" else remap(k) for k in key): remap(value)
+            for key, value in old.items()
+        }
+        history = ("rev-list", "--parents", "-n", "1")
+        records[history + ("HEAD",)] = f"{x} {m} {q}" if merged else f"{q} {m}"
+        records[history + (q,)] = f"{q} {m}"
+        records["rev-parse", q + "^{tree}"] = tree
+        records["rev-parse", "HEAD^{tree}"] = tree
+        records["diff", "--name-status", "--no-renames", m, q, "--"] = "\n".join(
+            ["A\t" + path for path in guard.PAIR_PRODUCT_BLOBS] +
+            ["M\t" + path for path in guard.PAIR_CI_PATHS]
+        )
+        for path, sha in guard.PAIR_PRODUCT_BLOBS.items():
+            records["ls-tree", "--full-tree", m, "--", path] = ""
+            for ref in (q, "HEAD"):
+                records["ls-tree", "--full-tree", ref, "--", path] = f"100644 blob {sha}\t{path}"
+        for path in guard.PAIR_CI_PATHS:
+            for ref in (m, q, "HEAD"):
+                records["ls-tree", "--full-tree", ref, "--", path] = f"100644 blob {'4' * 40}\t{path}"
+        return records
+
+    def test_ws406_exact_successor_and_merge(self):
+        for merged in (False, True):
+            with self.subTest(merged=merged):
+                records = self.fixture_pair(merged)
+                guard.verify_pair_successor(lambda *args: records[args])
+
+    def test_ws406_wrong_ancestry_tree_scope_and_blob_refused(self):
+        records = self.fixture_pair(True)
+        m, q, x = guard.PAIR_BASE, "5" * 40, "6" * 40
+        history = ("rev-list", "--parents", "-n", "1")
+        diff = ("diff", "--name-status", "--no-renames", m, q, "--")
+        p = next(iter(guard.PAIR_PRODUCT_BLOBS))
+        ci = guard.PAIR_CI_PATHS[0]
+        wrong = "8" * 40
+        cases = (
+            ("merge_reversed", history + ("HEAD",), f"{x} {q} {m}"),
+            ("merge_extra_parent", history + ("HEAD",), f"{x} {m} {q} {wrong}"),
+            ("topic_wrong_parent", history + (q,), f"{q} {wrong}"),
+            ("topic_extra_parent", history + (q,), f"{q} {m} {wrong}"),
+            ("base_wrong_tree", ("rev-parse", m + "^{tree}"), wrong),
+            ("checkout_wrong_tree", ("rev-parse", "HEAD^{tree}"), wrong),
+            ("extra_path", diff, records[diff] + "\nM\textra.go"),
+            ("missing_path", diff, "\n".join(records[diff].splitlines()[1:])),
+            ("pre_existing_product", ("ls-tree", "--full-tree", m, "--", p), f"100644 blob {wrong}\t{p}"),
+            ("changed_product", ("ls-tree", "--full-tree", q, "--", p), f"100644 blob {wrong}\t{p}"),
+            ("changed_checkout_product", ("ls-tree", "--full-tree", "HEAD", "--", p), f"100644 blob {wrong}\t{p}"),
+            ("changed_ci_mode", ("ls-tree", "--full-tree", q, "--", ci), f"100755 blob {wrong}\t{ci}"),
+        )
+        for label, key, value in cases:
+            with self.subTest(label=label), self.assertRaises(AssertionError):
+                changed = {**records, key: value}
+                guard.verify_pair_successor(lambda *args: changed[args])
+
+    def test_ws406_manifest_exact_additive_scope(self):
+        old = {"schema": 1, "baseline": guard.BASELINE, "new": {
+            p: "old" for p in guard.GUARD_CHILD_PATHS if p != guard.MANIFEST
+        } | {"prior.go": "unchanged"}, "patches": {
+            guard.PAIR_WORKFLOW: {"before_sha256": "before", "after_sha256": "after", "edits": [{"old": "x", "new": "y"}]},
+            "prior2.go": {"before_sha256": "before", "after_sha256": "after", "edits": []},
+        }}
+        import copy
+        candidate = copy.deepcopy(old)
+        candidate["new"].update({p: "new" for p in guard.PAIR_PRODUCT_BLOBS})
+        candidate["patches"][guard.PAIR_WORKFLOW]["edits"].append({"old": "a", "new": "ab"})
+        guard.verify_pair_manifest(candidate, old)
+        for label, edit in (
+            ("prior_digest", lambda c: c["new"].__setitem__("prior.go", "changed")),
+            ("extra_path", lambda c: c["new"].__setitem__("extra.go", "other")),
+            ("removed_pair", lambda c: c["new"].pop(next(iter(guard.PAIR_PRODUCT_BLOBS)))),
+            ("prior_patch", lambda c: c["patches"]["prior2.go"].__setitem__("after_sha256", "wrong")),
+            ("rewrite_workflow", lambda c: c["patches"][guard.PAIR_WORKFLOW]["edits"].__setitem__(0, {"old": "x", "new": "z"})),
+        ):
+            with self.subTest(label=label), self.assertRaises(AssertionError):
+                bad = copy.deepcopy(candidate)
+                edit(bad)
+                guard.verify_pair_manifest(bad, old)
